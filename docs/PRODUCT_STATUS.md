@@ -51,7 +51,7 @@ S = simulated · M = missing · B = blocked
 | Run screens | P | V | Automated journey: onboarding → run → adapt → end → summary → history. Look and feel not yet judged by a person |
 | Lock screen controls | M | U | Pacer Beats and My Music; Apple Music supplies its own |
 | Saving runs | P | V locally, U in cloud | Copy every 30 s; older saved runs still load. Cloud tables have never held a row |
-| Background running | M | U | Relies on continuous audio. Protocol A4 and C6 |
+| Background running | P | U | Background audio was already declared, but stops paused it. Now relies on continuous audio. Protocol A4 and C6 |
 | App Store readiness | M | P | Privacy manifest and purpose texts done. Missing: account deletion in the app, required since accounts can be created (guideline 5.1.1(v)); privacy policy; store listing |
 
 ## Deliberate behaviour changes
