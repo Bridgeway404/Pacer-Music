@@ -11,7 +11,9 @@ if ! xcodebuild -version >/dev/null 2>&1; then
   echo "  sudo xcode-select -s /Applications/Xcode.app && sudo xcodebuild -license accept"
   exit 1
 fi
-MAJOR=$(xcodebuild -version | head -1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+# Read everything first: xcodebuild crashes if its output is cut off early.
+VERSION=$(xcodebuild -version)
+MAJOR=$(sed -nE '1s/[^0-9]*([0-9]+).*/\1/p' <<< "$VERSION")
 if [ "$MAJOR" -lt 16 ]; then echo "Pacer needs Xcode 16 or later; this Mac has Xcode $MAJOR."; exit 1; fi
 
 # XcodeGen: use an installed copy, else a private one that needs no Homebrew.
@@ -31,8 +33,8 @@ fi
 # Remember the team and bundle ID chosen in Xcode; regenerating would drop them.
 PROJECT=Pacer.xcodeproj/project.pbxproj
 if [ -f "$PROJECT" ]; then
-  TEAM=$(sed -nE 's/.*DEVELOPMENT_TEAM = "?([A-Z0-9]{10})"?;.*/\1/p' "$PROJECT" | head -1)
-  BUNDLE=$(sed -nE 's/.*PRODUCT_BUNDLE_IDENTIFIER = "?([^";]+)"?;.*/\1/p' "$PROJECT" | grep -vE '\.(tests|uitests)$|\$' | head -1 || true)
+  TEAM=$(sed -nE 's/.*DEVELOPMENT_TEAM = "?([A-Z0-9]{10})"?;.*/\1/p' "$PROJECT" | awk 'NR==1')
+  BUNDLE=$(sed -nE 's/.*PRODUCT_BUNDLE_IDENTIFIER = "?([^";]+)"?;.*/\1/p' "$PROJECT" | grep -vE '\.(tests|uitests)$|\$' | awk 'NR==1' || true)
   if [ -n "$TEAM" ]; then
     { echo "DEVELOPMENT_TEAM = $TEAM"; [ -n "$BUNDLE" ] && echo "PACER_BUNDLE_ID = $BUNDLE"; } > Local.xcconfig
   fi

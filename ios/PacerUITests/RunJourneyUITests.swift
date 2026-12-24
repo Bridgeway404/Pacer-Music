@@ -26,11 +26,46 @@ final class RunJourneyUITests: XCTestCase {
             let hidden = issue.auditType == .contrast && frame.maxY > pinned
             let capped = issue.auditType == .dynamicType && issue.compactDescription.contains("partially")
             if hidden || capped { return true }
+            // The tool estimates contrast and errs on this gradient, so
+            // measure the pixels; 4.5:1 is the WCAG AA limit.
+            if issue.auditType == .contrast, let ratio = self.contrast(in: frame, of: app) {
+                print("PROBE audit \(screen): contrast of \(issue.element?.label ?? "?") measured \(ratio):1")
+                if ratio >= 4.5 { return true }
+            }
             findings += 1
             print("PROBE audit \(screen): \(issue.compactDescription) — \(issue.detailedDescription) — \(issue.element?.label ?? "unknown element") \(frame)")
             return false
         }
         print("PROBE audit \(screen): finished with \(findings) findings")
+    }
+
+    /// Contrast between the lightest and darkest pixels of a screen area.
+    @MainActor
+    private func contrast(in frame: CGRect, of app: XCUIApplication) -> Double? {
+        guard let image = app.screenshot().image.cgImage else { return nil }
+        let scale = CGFloat(image.width) / app.frame.width
+        let area = CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale, height: frame.height * scale)
+        guard let crop = image.cropping(to: area.integral) else { return nil }
+        var pixels = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: crop.width, height: crop.height, bitsPerComponent: 8,
+                bytesPerRow: crop.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+            return true
+        }
+        guard drawn, !pixels.isEmpty else { return nil }
+        func linear(_ byte: UInt8) -> Double {
+            let v = Double(byte) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        let light = stride(from: 0, to: pixels.count, by: 4).map {
+            0.2126 * linear(pixels[$0]) + 0.7152 * linear(pixels[$0 + 1]) + 0.0722 * linear(pixels[$0 + 2])
+        }
+        guard let low = light.min(), let high = light.max() else { return nil }
+        return ((high + 0.05) / (low + 0.05) * 10).rounded() / 10
     }
 
     @MainActor

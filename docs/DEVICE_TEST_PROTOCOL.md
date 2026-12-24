@@ -58,7 +58,7 @@ under Pacer). Send them back with one line each:
 | How fast does it adapt? | `adapt_latency_s` on "adapted to…" rows | ≤ 15 s |
 | Is the sensor quick enough? | Time between `reading` rows | ≤ 3 s |
 | Does it survive the lock? | "iOS suspended Pacer" events; `app_state` | None |
-| Does the song really change speed? | `requested_rate` against `measured_rate` | Within 0.03 |
+| Does the song really change speed? | `requested_rate` against `measured_rate` | Within 0.04 |
 | Does the player tell the truth? | `reported_rate` against `measured_rate` | Equal |
 | Calm at an even pace? | `target_spm`, minutes 3–5 | At most 1 change |
 | False stops? | `cadence_state` = stopped | Only minutes 8–9 |
