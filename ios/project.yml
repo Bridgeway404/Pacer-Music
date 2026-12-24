@@ -57,11 +57,43 @@ targets:
         UIBackgroundModes:
           - audio
 
+  # Hosted unit tests: exercise AVFoundation/app code PacerKit can't reach.
+  PacerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PacerTests
+    dependencies:
+      - target: Pacer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bridgeway404.pacer.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+  PacerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: PacerUITests
+    dependencies:
+      - target: Pacer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bridgeway404.pacer.uitests
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
   Pacer:
     build:
       targets:
         Pacer: all
+        PacerTests: [test]
+        PacerUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - PacerTests
+        - PacerUITests
     run:
       config: Debug
     archive:

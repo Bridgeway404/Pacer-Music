@@ -47,6 +47,46 @@ jobs:
       - name: Run PacerKit tests (macOS)
         run: swift test --package-path ios/PacerKit
 
+  # App-level tests on a real iOS Simulator: audio engine rendering and the
+  # onboarding -> run -> summary journey, with screenshots.
+  test-ios:
+    name: iOS Simulator tests
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate --spec ios/project.yml --project ios
+      - name: Test
+        run: |
+          set +e
+          DEVICE=$(xcrun simctl list devices available | grep -oE 'iPhone 1[5-9]( Pro)? \([0-9A-F-]+\)' | head -1 | grep -oE '[0-9A-F-]{36}')
+          echo "Simulator: $DEVICE"
+          xcodebuild test \
+            -project ios/Pacer.xcodeproj \
+            -scheme Pacer \
+            -destination "platform=iOS Simulator,id=$DEVICE" \
+            -resultBundlePath result.xcresult \
+            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 240 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" \
+            > test.log 2>&1
+          status=$?
+          grep -E "error:|Test [Cc]ase.*(passed|failed)|✔|✘|PROBE|uncaught|required condition|Terminating app|TEST (SUCCEEDED|FAILED)|Restarting after" test.log | head -150
+          [ $status -ne 0 ] && tail -n 25 test.log
+          exit $status
+      - name: Export screenshots
+        if: always()
+        run: xcrun xcresulttool export attachments --path result.xcresult --output-path screenshots || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-test-results
+          path: |
+            screenshots
+            test.log
+
   # The /web reference implementation is the behavioral spec for PacerKit —
   # keep its Vitest suite green so the two stay aligned.
   web-reference-tests:
