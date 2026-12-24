@@ -37,6 +37,10 @@ public struct BpmMatch: Sendable, Equatable {
     public let recommendedTargetTempo: Double
     /// Playback-rate multiplier to reach the recommended tempo (target/track).
     public let recommendedPlaybackRate: Double
+
+    /// Size of the tempo change needed for perfect sync; 0 = none. Symmetric
+    /// for speeding up and slowing down.
+    public var stretch: Double { abs(log(recommendedPlaybackRate)) }
 }
 
 public enum BpmMatcher {
@@ -66,7 +70,14 @@ public enum BpmMatcher {
                 recommendedTargetTempo: cadenceSpm / multiplier,
                 recommendedPlaybackRate: cadenceSpm / multiplier / trackBpm
             )
-            if best == nil || candidate.score > best!.score {
+            // Far from every multiplier all scores are 0 — then the smallest
+            // tempo change wins, never whichever multiplier came first.
+            if let current = best {
+                if candidate.score > current.score
+                    || (candidate.score == current.score && candidate.stretch < current.stretch) {
+                    best = candidate
+                }
+            } else {
                 best = candidate
             }
         }

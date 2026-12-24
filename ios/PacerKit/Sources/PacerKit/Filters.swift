@@ -60,6 +60,11 @@ public struct RollingWindow: Sendable {
         buffer.suffix(n).map(\.value)
     }
 
+    /// Values captured at or after `date`.
+    public func values(since date: Date) -> [Double] {
+        buffer.filter { $0.t >= date }.map(\.value)
+    }
+
     public var count: Int { buffer.count }
 
     public var newestTimestamp: Date? { buffer.last?.t }

@@ -50,6 +50,8 @@ public enum RunMode: String, Sendable, Codable, CaseIterable, Identifiable {
 /// Music providers Pacer knows about.
 public enum MusicProviderID: String, Sendable, Codable, CaseIterable {
     case demo
+    /// Audio files on this iPhone that Pacer may render itself.
+    case local
     case appleMusic = "apple_music"
     case spotify
 }
@@ -89,6 +91,13 @@ public struct PacerTrack: Sendable, Equatable, Identifiable {
         self.durationMs = durationMs
         self.bpm = bpm
         self.audioResource = audioResource
+    }
+
+    public func with(bpm: Double?) -> PacerTrack {
+        PacerTrack(
+            id: id, provider: provider, providerTrackID: providerTrackID, name: name, artist: artist,
+            artworkURL: artworkURL, durationMs: durationMs, bpm: bpm, audioResource: audioResource
+        )
     }
 }
 

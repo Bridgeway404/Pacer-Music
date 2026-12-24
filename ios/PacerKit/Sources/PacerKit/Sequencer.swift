@@ -28,6 +28,8 @@ public struct SequencerContext: Sendable {
     public var recentlyPlayedIDs: [String]
     /// Track ids the user skipped this session.
     public var skippedIDs: [String]
+    /// Track ids that must not be picked at all (e.g. failed to play).
+    public var excludedIDs: Set<String> = []
     public var bpmPreferences: BpmMatchPreferences
     public var weights: SequencerWeights
 
@@ -70,6 +72,7 @@ public enum Sequencer {
         var ranked: [RankedTrack] = []
         for track in tracks {
             if let current = context.currentTrack, track.id == current.id { continue }
+            if context.excludedIDs.contains(track.id) { continue }
 
             var reasons: [String] = []
             let match = BpmMatcher.match(
@@ -115,7 +118,14 @@ public enum Sequencer {
             ranked.append(RankedTrack(track: track, score: score, match: match, reasons: reasons))
         }
 
-        return ranked.sorted { $0.score > $1.score }
+        return ranked.sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            // Equal scores (e.g. everything far away): least stretch first,
+            // then name, so the queue never shuffles between refreshes.
+            let a = $0.match?.stretch ?? .infinity
+            let b = $1.match?.stretch ?? .infinity
+            return a != b ? a < b : $0.track.id < $1.track.id
+        }
     }
 
     /// Build the visible "Up Next" queue (top N ranked tracks).

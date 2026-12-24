@@ -92,9 +92,18 @@ struct CadenceEngineTests {
     func stopViaZero() {
         let engine = CadenceEngine()
         feed(engine, constantSeries(160, 20))
-        let update = engine.addSample(makeSample(t: 20 * 0.6, spm: 0))
-        #expect(update.state == .stopped)
-        #expect(update.decision?.kind == .stop)
+        let result = feed(engine, constantSeries(0, 5), startAt: 20 * 0.6)
+        #expect(result.updates.last?.state == .stopped)
+        #expect(result.decisions.map { $0.decision?.kind } == [.stop])
+    }
+
+    @Test("one stray zero reading is not a stop")
+    func strayZero() {
+        let engine = CadenceEngine()
+        feed(engine, constantSeries(160, 20))
+        let result = feed(engine, [0, 160, 160, 160], startAt: 20 * 0.6)
+        #expect(result.decisions.isEmpty)
+        #expect(engine.currentState == .locked)
     }
 
     @Test("detects stopping via sample silence (tick timeout)")
@@ -102,7 +111,7 @@ struct CadenceEngineTests {
         let engine = CadenceEngine()
         feed(engine, constantSeries(160, 20))
         let lastT = 19.0 * 0.6
-        let update = engine.tick(now: at(lastT + 5))
+        let update = engine.tick(now: at(lastT + 6.5))
         #expect(update.state == .stopped)
         #expect(update.decision?.kind == .stop)
     }
@@ -111,7 +120,7 @@ struct CadenceEngineTests {
     func resumeAfterStop() throws {
         let engine = CadenceEngine()
         feed(engine, constantSeries(160, 20))
-        engine.addSample(makeSample(t: 20 * 0.6, spm: 0))
+        feed(engine, constantSeries(0, 5), startAt: 20 * 0.6)
         #expect(engine.currentState == .stopped)
 
         let result = feed(engine, constantSeries(172, 20), startAt: 60)

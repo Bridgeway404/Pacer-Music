@@ -30,7 +30,11 @@ public struct SessionRecorder: Sendable {
         public let requestedTargetSpm: Int?
         public let averageCadence: Double?
         public let peakCadence: Double?
-        /// Fraction of samples within `onBeatToleranceSpm` of the active target.
+        /// Run time excluding pauses, seconds.
+        public let activeDuration: TimeInterval
+        /// Percent of moving samples where the runner's cadence was within
+        /// `onBeatToleranceSpm` of the tempo that was actually audible (or of
+        /// the active target when the audible tempo is unknown).
         public let onBeatPercent: Double?
         public let samples: [SamplePoint]
         public let songsPlayed: [SongPlay]
@@ -40,7 +44,7 @@ public struct SessionRecorder: Sendable {
     }
 
     public let startedAt: Date
-    public let mode: RunMode
+    public private(set) var mode: RunMode
     public let requestedTargetSpm: Int?
     public let cadenceSource: CadenceSource
     /// A sample counts as "on beat" when within this many SPM of the target.
@@ -53,6 +57,8 @@ public struct SessionRecorder: Sendable {
     private var activeTarget: Int?
     private var onBeatCount = 0
     private var movingSampleCount = 0
+    private var pausedAt: Date?
+    private var pausedTotal: TimeInterval = 0
 
     public init(
         startedAt: Date,
@@ -69,13 +75,40 @@ public struct SessionRecorder: Sendable {
         }
     }
 
-    public mutating func recordSample(t: Date, raw: Double, smoothed: Double?) {
+    /// `musicSpm` is the cadence the audible music currently invites.
+    public mutating func recordSample(t: Date, raw: Double, smoothed: Double?, musicSpm: Double? = nil) {
+        // Sensor glitches must not become the run's "peak cadence".
+        guard raw == 0 || (40...240).contains(raw) else { return }
         samples.append(SamplePoint(t: t, raw: raw, smoothed: smoothed))
         guard raw > 0 else { return }
         movingSampleCount += 1
-        if let target = activeTarget, let smoothed, abs(smoothed - Double(target)) <= onBeatToleranceSpm {
+        if let reference = musicSpm ?? activeTarget.map(Double.init), let smoothed,
+           abs(smoothed - reference) <= onBeatToleranceSpm {
             onBeatCount += 1
         }
+    }
+
+    public mutating func pause(at t: Date) {
+        if pausedAt == nil { pausedAt = t }
+    }
+
+    public mutating func resume(at t: Date) {
+        if let pausedAt { pausedTotal += max(0, t.timeIntervalSince(pausedAt)) }
+        pausedAt = nil
+    }
+
+    public func activeDuration(at t: Date) -> TimeInterval {
+        max(0, (pausedAt ?? t).timeIntervalSince(startedAt) - pausedTotal)
+    }
+
+    /// The runner switched modes; `targetSpm` is the target now in force.
+    public mutating func recordModeChange(t: Date, mode: RunMode, targetSpm: Int?) {
+        self.mode = mode
+        guard let targetSpm else { return }
+        activeTarget = targetSpm
+        targetChanges.append(
+            TargetChange(t: t, targetSpm: targetSpm, reason: "switched to \(mode.displayName)")
+        )
     }
 
     public mutating func recordDecision(_ decision: CadenceDecision) {
@@ -103,7 +136,7 @@ public struct SessionRecorder: Sendable {
     public func summary(endedAt: Date) -> Summary {
         let moving = samples.filter { $0.raw > 0 }
         let avg = Filters.mean(moving.map(\.raw))
-        let peak = moving.map(\.raw).max()
+        let peak = moving.map { $0.smoothed ?? $0.raw }.max()
         let onBeat: Double? = movingSampleCount > 0
             ? Double(onBeatCount) / Double(movingSampleCount) * 100
             : nil
@@ -114,6 +147,7 @@ public struct SessionRecorder: Sendable {
             requestedTargetSpm: requestedTargetSpm,
             averageCadence: avg,
             peakCadence: peak,
+            activeDuration: activeDuration(at: endedAt),
             onBeatPercent: onBeat,
             samples: downsampled(maxPoints: 600),
             songsPlayed: songsPlayed,

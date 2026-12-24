@@ -14,7 +14,7 @@ struct SessionRecorderTests {
 
         let summary = rec.summary(endedAt: at(5))
         #expect(summary.averageCadence == 160)
-        #expect(summary.peakCadence == 170)
+        #expect(summary.peakCadence == 165) // smoothed: one raw spike is not a peak
     }
 
     @Test("tracks on-beat percentage against the active follow-me target")
@@ -84,5 +84,47 @@ struct SessionRecorderTests {
         rec.recordSongStart(t: at(200), trackID: "demo-4", name: "Tempo Runner", artist: "Pacer Demo")
         let summary = rec.summary(endedAt: at(300))
         #expect(summary.songsPlayed.map(\.trackID) == ["demo-1", "demo-4"])
+    }
+
+    @Test("on-beat compares against the music that was audible, not the plan")
+    func onBeatUsesAudibleTempo() {
+        var rec = SessionRecorder(startedAt: at(0), mode: .followMe, cadenceSource: .simulator)
+        rec.recordSample(t: at(1), raw: 170, smoothed: 170, musicSpm: 150) // music lagging behind
+        rec.recordSample(t: at(2), raw: 170, smoothed: 170, musicSpm: 168)
+        #expect(rec.summary(endedAt: at(3)).onBeatPercent == 50)
+    }
+
+    @Test("pauses do not count as run time")
+    func activeDuration() {
+        var rec = SessionRecorder(startedAt: at(0), mode: .followMe, cadenceSource: .simulator)
+        rec.pause(at: at(60))
+        #expect(rec.activeDuration(at: at(90)) == 60)
+        rec.resume(at: at(100))
+        #expect(rec.activeDuration(at: at(130)) == 90)
+        rec.pause(at: at(140))
+        #expect(rec.summary(endedAt: at(200)).activeDuration == 100)
+    }
+
+    @Test("sensor glitches never reach the summary")
+    func glitchesDropped() {
+        var rec = SessionRecorder(startedAt: at(0), mode: .followMe, cadenceSource: .coreMotion)
+        rec.recordSample(t: at(1), raw: 160, smoothed: 160)
+        rec.recordSample(t: at(2), raw: 900, smoothed: nil)
+        #expect(rec.summary(endedAt: at(3)).averageCadence == 160)
+        #expect(rec.summary(endedAt: at(3)).peakCadence == 160)
+    }
+}
+
+@Suite("RunLog")
+struct RunLogTests {
+    @Test("writes one escaped CSV line per row")
+    func csv() {
+        var log = RunLog(startedAt: at(0))
+        log.append(.init(raw: 160.04, smoothed: 159, targetSpm: 160, musicSpm: 158.5, state: "locked"), at: at(2.5))
+        log.append(.init(event: "playing \"A, B\"\nlive"), at: at(3))
+        let lines = log.csv.split(separator: "\n").map(String.init)
+        #expect(lines == [
+            RunLog.header, "2.5,160.0,159.0,160,158.5,locked,", "3.0,,,,,,\"playing \"\"A, B\"\" live\"",
+        ])
     }
 }

@@ -4,34 +4,45 @@ import Foundation
 /// musical target.
 ///
 /// Design goals (see docs/ARCHITECTURE.md):
-///  - Smooth ~8–12 s of history so one-off jitters don't move the target.
+///  - Behave the same at any sensor rate. The simulator emits every 0.6 s,
+///    a real iPhone pedometer roughly every 2.5–3 s (and irregularly), so
+///    every constant here is expressed in seconds, not in samples.
 ///  - Hysteresis: ignore differences below `changeThresholdSpm`.
 ///  - Sustained-change detection: a meaningful change must persist for
 ///    `sustain` seconds before the target moves.
+///  - Fine trim: a small but persistent offset is corrected slowly, so the
+///    beat does not drift against the runner's feet forever.
 ///  - React to a real sustained pace change within ~10–15 s end to end.
 ///
 /// The engine is fully deterministic: all time comes from sample timestamps
-/// and explicit `tick(now:)` calls. It never reads the wall clock, which
-/// makes it trivially unit-testable.
-///
-/// This is the production port of the TypeScript reference implementation in
-/// /web/src/core/cadence/engine.ts; the test suites are kept behaviorally
-/// identical.
+/// and explicit `tick(now:)` calls. It never reads the wall clock.
 public struct CadenceEngineConfig: Sendable {
-    /// Smoothing window over raw samples, seconds.
-    public var window: TimeInterval = 10
-    /// Number of most-recent samples fed to the median pre-filter.
-    public var medianWindow: Int = 5
-    /// EMA alpha applied to the median-filtered signal.
-    public var emaAlpha: Double = 0.3
+    /// Raw samples kept, seconds.
+    public var window: TimeInterval = 15
+    /// Median pre-filter: samples from the last `medianSpan` seconds…
+    public var medianSpan: TimeInterval = 3
+    /// …but never fewer than this many (if available), nor more than `medianMax`.
+    public var medianMin: Int = 3
+    public var medianMax: Int = 7
+    /// Time constant of the EMA applied to the median-filtered signal, seconds.
+    public var emaTau: TimeInterval = 1.7
     /// Minimum |smoothed − target| (SPM) considered a real change.
     public var changeThresholdSpm: Double = 4
     /// How long a candidate change must persist before we retarget, seconds.
     public var sustain: TimeInterval = 5
-    /// Samples required before the first target locks.
-    public var minSamplesForLock: Int = 5
-    /// No samples for this long ⇒ runner is considered stopped, seconds.
-    public var stopTimeout: TimeInterval = 4
+    /// Smaller offsets than `changeThresholdSpm` but at least this large…
+    public var trimThresholdSpm: Double = 2.5
+    /// …are corrected after persisting this long, seconds.
+    public var trimSustain: TimeInterval = 12
+    /// Samples and elapsed time required before the first target locks.
+    public var minSamplesForLock: Int = 3
+    public var minLockDuration: TimeInterval = 2.4
+    /// Zero-cadence readings must persist this long to count as a stop, seconds.
+    public var stopConfirm: TimeInterval = 2
+    /// Silence ⇒ stopped. Scales with the observed sample interval between
+    /// these bounds so a slow sensor is never mistaken for a stopped runner.
+    public var minStopTimeout: TimeInterval = 6
+    public var maxStopTimeout: TimeInterval = 12
     /// Raw samples outside [minValidSpm, maxValidSpm] are discarded (0 = stop signal).
     public var minValidSpm: Double = 40
     public var maxValidSpm: Double = 240
@@ -85,9 +96,15 @@ public final class CadenceEngine {
     private var smoothed: Double?
     private var target: Int?
     private var state: CadenceEngineState = .idle
+    /// Start of the current run of same-direction offsets beyond each threshold.
     private var pendingSince: Date?
+    private var trimSince: Date?
+    private var offsetSign = 0
+    private var zeroSince: Date?
     private var lastSampleAt: Date?
+    private var firstMovingAt: Date?
     private var sampleCount = 0
+    private var intervals: [TimeInterval] = []
     private var lastRaw: Double?
 
     public init(config: CadenceEngineConfig = CadenceEngineConfig()) {
@@ -104,25 +121,45 @@ public final class CadenceEngine {
     public func addSample(_ sample: CadenceSample) -> CadenceEngineUpdate {
         let now = sample.capturedAt
 
-        // Zero SPM is an explicit "no steps" signal.
+        // Zero SPM is an explicit "no steps" signal. One stray zero is not a
+        // stop — pausing the music on a sensor hiccup is worse than waiting.
         if sample.spm <= 0 {
             lastSampleAt = now
-            return handleStop(now: now, reason: "zero-cadence sample")
-        }
-
-        // Discard physically implausible readings entirely.
-        if sample.spm < config.minValidSpm || sample.spm > config.maxValidSpm {
+            let since = zeroSince ?? now
+            zeroSince = since
+            if now.timeIntervalSince(since) >= config.stopConfirm {
+                return handleStop(now: now, reason: "no steps detected")
+            }
             return snapshot(at: now, decision: nil)
         }
 
+        // Discard physically implausible readings entirely.
+        guard sample.spm.isFinite,
+              sample.spm >= config.minValidSpm, sample.spm <= config.maxValidSpm else {
+            return snapshot(at: now, decision: nil)
+        }
+
+        let previousAt = window.newestTimestamp
+        if let previousAt, now <= previousAt {
+            return snapshot(at: now, decision: nil) // duplicate or out-of-order delivery
+        }
+        if let previousAt {
+            intervals.append(now.timeIntervalSince(previousAt))
+            if intervals.count > 8 { intervals.removeFirst() }
+        }
+
+        zeroSince = nil
         lastRaw = sample.spm
         lastSampleAt = now
         sampleCount += 1
+        if firstMovingAt == nil { firstMovingAt = now }
         window.push(t: now, value: sample.spm)
 
         // Median pre-filter kills single-sample spikes; EMA smooths the rest.
-        if let med = Filters.median(window.lastValues(config.medianWindow)) {
-            ema = Filters.emaStep(previous: ema, next: med, alpha: config.emaAlpha)
+        if let med = Filters.median(medianInputs(now: now)) {
+            let dt = previousAt.map { now.timeIntervalSince($0) } ?? 0
+            let alpha = 1 - exp(-dt / config.emaTau)
+            ema = Filters.emaStep(previous: ema, next: med, alpha: alpha)
             smoothed = ema
         }
 
@@ -137,13 +174,14 @@ public final class CadenceEngine {
         }
 
         if state == .acquiring {
-            if sampleCount >= config.minSamplesForLock, window.count >= config.minSamplesForLock,
+            if sampleCount >= config.minSamplesForLock,
+               let firstMovingAt, now.timeIntervalSince(firstMovingAt) >= config.minLockDuration - 0.001,
                let smoothed {
                 let locked = Int(smoothed.rounded())
                 let previous = target
                 target = locked
                 state = .locked
-                pendingSince = nil
+                clearPending()
                 decision = makeDecision(
                     at: now,
                     kind: .initialLock,
@@ -159,28 +197,27 @@ public final class CadenceEngine {
             return snapshot(at: now, decision: decision)
         }
         let diff = smoothedValue - Double(currentTarget)
-        if abs(diff) >= config.changeThresholdSpm {
-            if let since = pendingSince {
-                if now.timeIntervalSince(since) >= config.sustain {
-                    let previous = currentTarget
-                    target = Int(smoothedValue.rounded())
-                    pendingSince = nil
-                    decision = makeDecision(
-                        at: now,
-                        kind: .retarget,
-                        previous: previous,
-                        reason: String(
-                            format: "sustained change: smoothed %.1f SPM vs target %d SPM for ≥%.0fs",
-                            smoothedValue, previous, config.sustain
-                        )
-                    )
-                }
-            } else {
-                pendingSince = now
-            }
-        } else {
-            // Back inside the tolerance band — abandon any pending change.
-            pendingSince = nil
+        let sign = diff > 0 ? 1 : -1
+        if sign != offsetSign { clearPending() }
+        offsetSign = sign
+
+        pendingSince = abs(diff) >= config.changeThresholdSpm ? (pendingSince ?? now) : nil
+        trimSince = abs(diff) >= config.trimThresholdSpm ? (trimSince ?? now) : nil
+
+        let isChange = pendingSince.map { now.timeIntervalSince($0) >= config.sustain } ?? false
+        let isTrim = trimSince.map { now.timeIntervalSince($0) >= config.trimSustain } ?? false
+        if isChange || isTrim {
+            target = Int(smoothedValue.rounded())
+            clearPending()
+            decision = makeDecision(
+                at: now,
+                kind: .retarget,
+                previous: currentTarget,
+                reason: String(
+                    format: "%@: smoothed %.1f SPM vs target %d SPM",
+                    isChange ? "sustained change" : "fine trim", smoothedValue, currentTarget
+                )
+            )
         }
 
         return snapshot(at: now, decision: decision)
@@ -190,12 +227,36 @@ public final class CadenceEngine {
     /// Detects the "runner stopped producing samples" case.
     @discardableResult
     public func tick(now: Date) -> CadenceEngineUpdate {
+        // A zero reading followed by nothing: don't wait out the full silence.
+        if let zeroSince, state != .stopped, state != .idle,
+           now.timeIntervalSince(zeroSince) >= max(config.stopConfirm, typicalInterval * 1.2) {
+            return handleStop(now: now, reason: "no steps detected")
+        }
         if let last = lastSampleAt,
            state != .stopped, state != .idle,
-           now.timeIntervalSince(last) >= config.stopTimeout {
-            return handleStop(now: now, reason: "no samples for \(Int(config.stopTimeout))s")
+           now.timeIntervalSince(last) >= stopTimeout {
+            return handleStop(now: now, reason: "no samples for \(Int(stopTimeout))s")
         }
         return snapshot(at: now, decision: nil)
+    }
+
+    /// Silence tolerated before declaring a stop, given the sensor's own rate.
+    public var stopTimeout: TimeInterval {
+        min(config.maxStopTimeout, max(config.minStopTimeout, typicalInterval * 3))
+    }
+
+    private var typicalInterval: TimeInterval { Filters.median(intervals) ?? 0 }
+
+    private func medianInputs(now: Date) -> [Double] {
+        let recent = window.values(since: now.addingTimeInterval(-config.medianSpan))
+        let count = min(config.medianMax, max(config.medianMin, recent.count))
+        return window.lastValues(count)
+    }
+
+    private func clearPending() {
+        pendingSince = nil
+        trimSince = nil
+        offsetSign = 0
     }
 
     public func reset() {
@@ -204,7 +265,10 @@ public final class CadenceEngine {
         smoothed = nil
         target = nil
         state = .idle
-        pendingSince = nil
+        clearPending()
+        zeroSince = nil
+        firstMovingAt = nil
+        intervals = []
         lastSampleAt = nil
         sampleCount = 0
         lastRaw = nil
@@ -214,7 +278,10 @@ public final class CadenceEngine {
         var decision: CadenceDecision?
         if state != .stopped, state != .idle {
             state = .stopped
-            pendingSince = nil
+            clearPending()
+            zeroSince = nil
+            firstMovingAt = nil
+            lastRaw = nil
             window.clear()
             ema = nil
             smoothed = nil
