@@ -19,8 +19,12 @@ struct LocalRunRecord: Codable, Identifiable {
     var songsPlayed: [SessionRecorder.SongPlay]
     var targetChanges: [SessionRecorder.TargetChange]
 
-    init(summary: SessionRecorder.Summary, playlistName: String?) {
-        self.id = UUID()
+    /// Run time without pauses. Missing in records written by older builds.
+    var activeDuration: TimeInterval?
+
+    init(id: UUID = UUID(), summary: SessionRecorder.Summary, playlistName: String?) {
+        self.id = id
+        self.activeDuration = summary.activeDuration
         self.startedAt = summary.startedAt
         self.endedAt = summary.endedAt
         self.mode = summary.mode.rawValue
@@ -65,6 +69,16 @@ enum LocalSessionStore {
                 return try? decoder.decode(LocalRunRecord.self, from: data)
             }
             .sorted { $0.startedAt > $1.startedAt }
+    }
+
+    /// Field-test log next to the run, shareable from the summary.
+    static func saveLog(_ csv: String, id: UUID) throws -> URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("run-logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("pacer-run-\(id.uuidString.prefix(8)).csv")
+        try Data(csv.utf8).write(to: url, options: .atomic)
+        return url
     }
 
     static func delete(id: UUID) {

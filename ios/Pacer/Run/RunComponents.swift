@@ -7,6 +7,7 @@ struct BeatPulseRing: View {
     let isActive: Bool
 
     @State private var animate = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Circle()
@@ -15,6 +16,7 @@ struct BeatPulseRing: View {
             .opacity(animate ? 0.25 : 0.9)
             .animation(.easeOut(duration: 0.5), value: animate)
             .onChange(of: pulse) {
+                guard !reduceMotion else { return }
                 animate = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     animate = false
@@ -48,6 +50,8 @@ struct CadenceDial: View {
         }
         .frame(width: 230, height: 230)
         .animation(.snappy, value: spm != nil)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spm.map { "Cadence \(Int($0.rounded())) steps per minute" } ?? "Cadence not detected yet")
     }
 }
 
@@ -58,9 +62,9 @@ struct SyncStatePill: View {
     private var color: Color {
         switch state {
         case .matching: Theme.accent
-        case .catchingUp, .slowingDown: Theme.warn
-        case .selecting: Theme.accentAlt
-        case .waiting, .stopped: Theme.textTertiary
+        case .speedingUp, .slowingDown: Theme.warn
+        case .finding, .natural: Theme.accentAlt
+        case .ready, .standing, .paused: Theme.textTertiary
         }
     }
 
@@ -98,6 +102,7 @@ struct ModeSwitcher: View {
                         .foregroundStyle(mode == candidate ? Theme.textPrimary : Theme.textTertiary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(mode == candidate ? .isSelected : [])
             }
         }
         .padding(4)
@@ -123,8 +128,9 @@ struct TargetAdjuster: View {
                         targetSpm = max(120, targetSpm - 1)
                     } label: {
                         Image(systemName: "minus.circle.fill")
-                            .font(.system(size: 30))
-                            .foregroundStyle(Theme.surfaceRaised, Theme.textPrimary)
+                            .font(.system(size: 36))
+                            .foregroundStyle(Theme.textPrimary, Theme.surfaceRaised)
+                            .accessibilityLabel("Decrease target")
                     }
                     Text("\(targetSpm)")
                         .font(.system(size: 32, weight: .heavy, design: .rounded))
@@ -136,8 +142,9 @@ struct TargetAdjuster: View {
                         targetSpm = min(200, targetSpm + 1)
                     } label: {
                         Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 30))
-                            .foregroundStyle(Theme.surfaceRaised, Theme.textPrimary)
+                            .font(.system(size: 36))
+                            .foregroundStyle(Theme.textPrimary, Theme.surfaceRaised)
+                            .accessibilityLabel("Increase target")
                     }
                 }
             }
@@ -170,7 +177,8 @@ struct TargetAdjuster: View {
 /// Current track card with artwork, name, artist, live BPM readout.
 struct NowPlayingCard: View {
     let track: PacerTrack?
-    let tempoStatus: TempoEngineStatus
+    /// Cadence the audible music invites right now; nil when BPM is unknown.
+    let audibleSpm: Double?
     let isPlaying: Bool
 
     var body: some View {
@@ -181,20 +189,20 @@ struct NowPlayingCard: View {
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
-                Text(track?.artist ?? "Press play to start")
+                Text(track?.artist ?? "")
                     .font(.system(size: 13, weight: .medium, design: .rounded))
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }
             Spacer()
-            if let current = tempoStatus.currentBpm, isPlaying {
+            if let current = audibleSpm, isPlaying {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("\(Int(current.rounded()))")
                         .font(.system(size: 22, weight: .heavy, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(Theme.accentAlt)
                         .contentTransition(.numericText())
-                    Text("BPM NOW")
+                    Text("SPM NOW")
                         .font(.system(size: 9, weight: .bold, design: .rounded))
                         .tracking(1)
                         .foregroundStyle(Theme.textTertiary)
@@ -325,24 +333,9 @@ struct DiagnosticsPanel: View {
                 diagRow("engine target", coordinator.engineTargetSpm.map { "\($0) SPM" } ?? "—")
                 diagRow("musical target", coordinator.musicalTargetSpm.map { "\($0) BPM" } ?? "—")
                 diagRow("track BPM", trackBpmLabel)
-                diagRow(
-                    "multiplier",
-                    coordinator.musicalTargetSpm.flatMap { target in
-                        BpmMatcher.match(cadenceSpm: Double(target), trackBpm: coordinator.currentTrack?.bpm)
-                            .map { String(format: "%.1fx", $0.multiplier) }
-                    } ?? "—"
-                )
-                diagRow(
-                    "playback",
-                    String(
-                        format: "%.0f BPM @ %.2fx",
-                        coordinator.tempoStatus.currentBpm ?? 0,
-                        coordinator.tempoStatus.playbackRate
-                    )
-                )
-                if let pending = coordinator.pendingRetarget {
-                    diagRow("pending", "\(pending.candidateSpm) SPM for \(String(format: "%.1f", pending.since))s")
-                }
+                diagRow("multiplier", coordinator.plan.map { String(format: "%.1fx", $0.multiplier) } ?? "—")
+                diagRow("rate", String(format: "%.2fx", coordinator.audibleRate))
+                diagRow("audible", coordinator.audibleSpm.map { String(format: "%.1f SPM", $0) } ?? "—")
             }
             .font(.system(size: 12, weight: .medium, design: .monospaced))
             .foregroundStyle(Theme.textSecondary)

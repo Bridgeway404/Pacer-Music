@@ -9,6 +9,8 @@ protocol CadenceProviding: AnyObject {
     var label: String { get }
     /// Stream of raw samples. A new stream is created per start().
     var cadenceStream: AsyncStream<CadenceSample> { get }
+    /// Trouble after `start()` returned, e.g. the permission prompt was declined.
+    var onFailure: ((CadenceProviderError) -> Void)? { get set }
     func start() async throws
     func stop()
 }

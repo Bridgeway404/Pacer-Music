@@ -70,7 +70,7 @@ struct AuthView: View {
                 .font(.system(size: 26, weight: .black, design: .rounded))
                 .foregroundStyle(Theme.textPrimary)
                 .padding(.top, 24)
-            Text("Optional — Demo Mode works without an account. Sign in to keep run history in the cloud.")
+            Text("Optional — Pacer works without an account. Sign in to keep run history in the cloud.")
                 .font(.system(size: 13, design: .rounded))
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)

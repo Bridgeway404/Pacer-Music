@@ -1,6 +1,8 @@
 import XCTest
 
+/// Onboarding → run → adapt → finish → summary → history, as a runner taps it.
 final class RunJourneyUITests: XCTestCase {
+    @MainActor
     private func shot(_ app: XCUIApplication, _ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot())
         a.name = name
@@ -9,16 +11,61 @@ final class RunJourneyUITests: XCTestCase {
     }
 
     @MainActor
-    func testStartRunPlaysMusicWithoutExtraTaps() {
+    func testFullRunJourney() {
+        continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-hasOnboarded", "YES"]
+        app.launchArguments = ["-cadenceSource", "Simulator", "-musicSource", "Pacer Beats", "-runMode", "follow_me"]
         app.launch()
-        shot(app, "01-idle")
+
+        // Onboarding (skipped if this simulator has already been through it).
+        if app.buttons["Get Started"].waitForExistence(timeout: 10) {
+            shot(app, "01-welcome")
+            app.buttons["Get Started"].tap()
+            XCTAssertTrue(app.buttons["Next"].waitForExistence(timeout: 5))
+            shot(app, "02-music")
+            app.buttons["Next"].tap()
+            XCTAssertTrue(app.buttons["Let's Run"].waitForExistence(timeout: 5))
+            shot(app, "03-mode")
+            app.buttons["Let's Run"].tap()
+        }
+
+        // One tap from the home screen to adaptive music.
         let start = app.buttons["Start Run"]
-        for _ in 0..<4 where !start.isHittable { app.swipeUp() }
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.isHittable, "Start must be reachable without scrolling")
+        shot(app, "04-ready")
         start.tap()
-        let playing = app.staticTexts["BPM NOW"]
-        XCTAssertTrue(playing.waitForExistence(timeout: 25), "Music never started after Start Run")
-        shot(app, "02-running")
+        XCTAssertTrue(app.staticTexts["SPM NOW"].waitForExistence(timeout: 6), "Music did not start with the run")
+        XCTAssertTrue(app.staticTexts["On your beat"].waitForExistence(timeout: 25), "Music never matched the runner")
+        shot(app, "05-follow-me")
+
+        app.buttons["Pace Me"].tap()
+        XCTAssertTrue(app.staticTexts["YOUR TARGET"].waitForExistence(timeout: 5))
+        shot(app, "06-pace-me")
+
+        app.buttons["End"].tap()
+        let confirm = app.buttons["End Run"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.navigationBars["Run Summary"].waitForExistence(timeout: 10))
+        shot(app, "07-summary")
+        app.buttons["Done"].tap()
+
+        app.tabBars.buttons["History"].tap()
+        XCTAssertTrue(app.staticTexts["avg spm"].firstMatch.waitForExistence(timeout: 5))
+        shot(app, "08-history")
+    }
+
+    @MainActor
+    func testMusicSetupScreens() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-hasOnboarded", "YES", "-cadenceSource", "Simulator", "-musicSource", "Pacer Beats"]
+        app.launch()
+        app.buttons["musicSource"].tap()
+        XCTAssertTrue(app.buttons["My Music"].waitForExistence(timeout: 5))
+        shot(app, "10-music-beats")
+        app.buttons["My Music"].tap()
+        XCTAssertTrue(app.buttons["Add audio files"].waitForExistence(timeout: 5))
+        shot(app, "11-music-mine")
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 import PacerKit
 
-/// Cadence source, music source, and developer options.
+/// Cadence source and developer options. Music is chosen on the Run screen.
 struct SettingsView: View {
     @Environment(RunCoordinator.self) private var coordinator
     @AppStorage("showDiagnostics") private var showDiagnostics = false
@@ -14,7 +14,7 @@ struct SettingsView: View {
             ZStack {
                 Theme.backgroundGradient.ignoresSafeArea()
                 List {
-                    Section("Cadence source") {
+                    Section("Cadence") {
                         Picker("Source", selection: $coordinator.providerKind) {
                             ForEach(CadenceProviderKind.allCases) { kind in
                                 Text(label(for: kind)).tag(kind)
@@ -22,29 +22,23 @@ struct SettingsView: View {
                         }
                         .pickerStyle(.inline)
                         .labelsHidden()
+                        .disabled(coordinator.isActive)
                         if coordinator.providerKind == .coreMotion, !CoreMotionCadenceProvider.isAvailable {
                             Label(
-                                "This device/Simulator does not report cadence — use the Simulator source for demos.",
+                                "This device cannot measure cadence. Use the simulated runner to try Pacer.",
                                 systemImage: "exclamationmark.triangle"
                             )
-                            .font(.system(size: 13, design: .rounded))
+                            .font(.footnote)
                             .foregroundStyle(Theme.warn)
                         }
                     }
                     .listRowBackground(Theme.surface)
 
-                    Section("Music source") {
-                        Picker("Music", selection: $coordinator.musicSource) {
-                            ForEach(MusicSourceKind.allCases) { kind in
-                                Text(kind.rawValue).tag(kind)
-                            }
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
+                    Section("\(coordinator.musicSource.rawValue): good to know") {
                         ForEach(coordinator.activeMusicProvider.capabilities.limitations, id: \.self) { note in
                             Text(note)
-                                .font(.system(size: 12, design: .rounded))
-                                .foregroundStyle(Theme.textTertiary)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.textSecondary)
                         }
                     }
                     .listRowBackground(Theme.surface)
@@ -65,9 +59,9 @@ struct SettingsView: View {
 
     private func label(for kind: CadenceProviderKind) -> String {
         switch kind {
-        case .coreMotion: "iPhone Motion (Core Motion)"
-        case .simulator: "Simulator (demo runner)"
-        case .tap: "Manual Tap"
+        case .coreMotion: "iPhone Motion (recommended)"
+        case .simulator: "Simulated runner (demo)"
+        case .tap: "Tap each step"
         }
     }
 }

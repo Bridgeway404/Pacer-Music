@@ -1,22 +1,19 @@
-import Foundation
 import CoreMotion
+import Foundation
 import PacerKit
 
-/// Live cadence from the iPhone's pedometer (Core Motion).
-///
-/// `CMPedometerData.currentCadence` reports steps per SECOND; we convert to
-/// steps per minute before handing samples to the cadence engine. Pedometer
-/// updates arrive roughly every 1–2.5 s while moving, which is a good raw
-/// rate for the smoothing window.
-///
-/// Requires `NSMotionUsageDescription` (set in project.yml) and the user's
-/// motion permission — iOS prompts on first use. Cadence is available on
-/// iPhone 6 and later (motion coprocessor).
+/// Live cadence from the iPhone's motion coprocessor (CMPedometer). Works in
+/// any orientation or pocket and costs very little battery, because the
+/// system does the step detection. Reports arrive every ~2.5–3 s.
 final class CoreMotionCadenceProvider: CadenceProviding {
     let id: CadenceSource = .coreMotion
-    let label = "iPhone Motion (Core Motion)"
+    let label = "iPhone Motion"
+    var onFailure: ((CadenceProviderError) -> Void)?
+
+    static let deniedMessage = "Pacer needs Motion & Fitness access to feel your cadence."
 
     private let pedometer = CMPedometer()
+    private var cadence = PedometerCadence()
     private var continuation: AsyncStream<CadenceSample>.Continuation?
     private var stream: AsyncStream<CadenceSample>?
 
@@ -28,47 +25,39 @@ final class CoreMotionCadenceProvider: CadenceProviding {
         return newStream
     }
 
-    static var isAvailable: Bool {
-        CMPedometer.isCadenceAvailable()
-    }
+    static var isAvailable: Bool { CMPedometer.isCadenceAvailable() }
 
     func start() async throws {
-        guard CMPedometer.isCadenceAvailable() else {
-            throw CadenceProviderError.unavailable(
-                "This device does not report running cadence (requires a motion coprocessor)."
-            )
+        guard Self.isAvailable else {
+            throw CadenceProviderError.unavailable("This device cannot measure running cadence.")
         }
         switch CMPedometer.authorizationStatus() {
         case .denied, .restricted:
-            throw CadenceProviderError.permissionDenied(
-                "Motion access is denied. Enable it in Settings → Privacy → Motion & Fitness."
-            )
+            throw CadenceProviderError.permissionDenied(Self.deniedMessage)
         default:
             break
         }
 
-        _ = cadenceStream // ensure the stream/continuation exist before events flow
-
+        _ = cadenceStream // ensure the continuation exists before events flow
+        cadence = PedometerCadence()
+        // The first call shows the permission prompt; a refusal arrives as an
+        // error in this handler, not as a thrown error.
         pedometer.startUpdates(from: Date()) { [weak self] data, error in
             guard let self else { return }
-            if error != nil {
-                // Surface as a zero sample so the engine treats it as a gap
-                // rather than crashing the stream; the UI shows engine state.
+            if let error {
+                let denied = (error as NSError).domain == CMErrorDomain
+                    && (error as NSError).code == Int(CMErrorMotionActivityNotAuthorized.rawValue)
+                self.onFailure?(denied
+                    ? .permissionDenied(Self.deniedMessage)
+                    : .unavailable("Cadence stopped: \(error.localizedDescription)"))
                 return
             }
-            guard let data else { return }
-            let spm: Double
-            if let cadence = data.currentCadence {
-                spm = cadence.doubleValue * 60
-            } else {
-                // No instantaneous cadence yet — derive a rough value from
-                // steps over the update interval as a fallback.
-                let seconds = data.endDate.timeIntervalSince(data.startDate)
-                spm = seconds > 0 ? data.numberOfSteps.doubleValue / seconds * 60 : 0
-            }
-            self.continuation?.yield(
-                CadenceSample(capturedAt: Date(), spm: spm, source: .coreMotion)
-            )
+            guard let data, let spm = self.cadence.spm(
+                cumulativeSteps: data.numberOfSteps.intValue,
+                start: data.startDate, end: data.endDate,
+                stepsPerSecond: data.currentCadence?.doubleValue
+            ) else { return }
+            self.continuation?.yield(CadenceSample(capturedAt: Date(), spm: spm, source: .coreMotion))
         }
     }
 

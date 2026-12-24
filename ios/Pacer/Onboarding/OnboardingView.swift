@@ -6,7 +6,6 @@ struct OnboardingView: View {
     @Environment(RunCoordinator.self) private var coordinator
     @AppStorage("hasOnboarded") private var hasOnboarded = false
     @State private var page = 0
-    @State private var appleMusicError: String?
 
     var body: some View {
         ZStack {
@@ -50,39 +49,33 @@ struct OnboardingView: View {
                 .foregroundStyle(Theme.textPrimary)
 
             sourceCard(
-                icon: "waveform.badge.magnifyingglass",
-                title: "Demo Mode",
-                subtitle: "Built-in beats that actually speed up and slow down with you. No account needed.",
+                icon: "waveform",
+                title: "Pacer Beats",
+                subtitle: "Built-in beats that speed up and slow down with you. Works right away.",
                 selected: coordinator.musicSource == .demo
             ) {
                 coordinator.musicSource = .demo
             }
 
             sourceCard(
+                icon: "folder.fill",
+                title: "My Music",
+                subtitle: "Songs you own, without copy protection. The tempo follows you, the pitch stays.",
+                selected: coordinator.musicSource == .local
+            ) {
+                coordinator.musicSource = .local
+            }
+
+            sourceCard(
                 icon: "music.note",
                 title: "Apple Music",
-                subtitle: "Your playlists, cadence-aware track picks. Requires a subscription.",
+                subtitle: "Your playlists. Pacer picks songs near your cadence and nudges their speed.",
                 selected: coordinator.musicSource == .appleMusic
             ) {
                 coordinator.musicSource = .appleMusic
-                Task {
-                    do {
-                        try await coordinator.activeMusicProvider.authorize()
-                        appleMusicError = nil
-                    } catch {
-                        appleMusicError = error.localizedDescription
-                    }
-                }
             }
 
-            if let appleMusicError {
-                Text(appleMusicError)
-                    .font(.system(size: 13, design: .rounded))
-                    .foregroundStyle(Theme.warn)
-                    .padding(.horizontal, 24)
-            }
-
-            Text("Spotify is coming as a secondary source.")
+            Text("You can add songs and change this any time on the Run screen.")
                 .font(.system(size: 13, design: .rounded))
                 .foregroundStyle(Theme.textTertiary)
             Spacer()
@@ -118,8 +111,13 @@ struct OnboardingView: View {
                 coordinator.mode = .paceMe
             }
 
+            Text("On your first run, iPhone asks for Motion & Fitness access. That is how Pacer feels your steps.")
+                .font(.system(size: 13, design: .rounded))
+                .foregroundStyle(Theme.textTertiary)
+                .multilineTextAlignment(.center)
+
             Spacer()
-            nextButton("Start Running") {
+            nextButton("Let's Run") {
                 hasOnboarded = true
             }
             .padding(.bottom, 60)

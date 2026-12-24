@@ -41,13 +41,17 @@ struct HistoryView: View {
                             ForEach(localSessions) { session in
                                 row(
                                     startedAt: session.startedAt,
-                                    endedAt: session.endedAt,
+                                    endedAt: session.activeDuration.map { session.startedAt + $0 } ?? session.endedAt,
                                     mode: session.mode,
                                     avg: session.averageCadence,
                                     peak: session.peakCadence,
                                     onBeat: session.onBeatPercent,
                                     playlist: session.playlistName
                                 )
+                            }
+                            .onDelete { offsets in
+                                offsets.map { localSessions[$0].id }.forEach(LocalSessionStore.delete)
+                                localSessions.remove(atOffsets: offsets)
                             }
                             .listRowBackground(Theme.surface)
                         }

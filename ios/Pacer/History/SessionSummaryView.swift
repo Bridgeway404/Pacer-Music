@@ -6,6 +6,7 @@ import PacerKit
 /// songs, and every musical target change.
 struct SessionSummaryView: View {
     let summary: SessionRecorder.Summary
+    var logURL: URL?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -14,6 +15,10 @@ struct SessionSummaryView: View {
                 Theme.backgroundGradient.ignoresSafeArea()
                 ScrollView {
                     VStack(spacing: 16) {
+                        Text(headline)
+                            .font(.title3.bold())
+                            .foregroundStyle(Theme.textPrimary)
+                            .multilineTextAlignment(.center)
                         statGrid
                         cadenceChart
                         if !summary.targetChanges.isEmpty {
@@ -29,6 +34,11 @@ struct SessionSummaryView: View {
             .navigationTitle("Run Summary")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if let logURL {
+                    ToolbarItem(placement: .topBarLeading) {
+                        ShareLink(item: logURL) { Label("Share run data", systemImage: "square.and.arrow.up") }
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
@@ -37,12 +47,19 @@ struct SessionSummaryView: View {
         .preferredColorScheme(.dark)
     }
 
+    private var headline: String {
+        guard let average = summary.averageCadence, let sync = summary.onBeatPercent else {
+            return "No steps were recorded on this run."
+        }
+        return "You averaged \(Int(average.rounded())) steps per minute and were in step with the music \(Int(sync.rounded()))% of the time."
+    }
+
     private var statGrid: some View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
             statTile(durationString, "DURATION")
             statTile(summary.averageCadence.map { "\(Int($0.rounded()))" } ?? "—", "AVG SPM")
             statTile(summary.peakCadence.map { "\(Int($0.rounded()))" } ?? "—", "PEAK SPM")
-            statTile(summary.onBeatPercent.map { "\(Int($0.rounded()))%" } ?? "—", "ON BEAT")
+            statTile(summary.onBeatPercent.map { "\(Int($0.rounded()))%" } ?? "—", "IN SYNC")
             if let target = summary.requestedTargetSpm {
                 statTile("\(target)", "TARGET SPM")
             }
@@ -154,8 +171,5 @@ struct SessionSummaryView: View {
         .pacerCard()
     }
 
-    private var durationString: String {
-        let total = Int(summary.endedAt.timeIntervalSince(summary.startedAt))
-        return String(format: "%d:%02d", total / 60, total % 60)
-    }
+    private var durationString: String { formatDuration(summary.activeDuration) }
 }

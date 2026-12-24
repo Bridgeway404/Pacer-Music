@@ -52,8 +52,8 @@ targets:
           Pacer measures your running cadence (steps per minute) with the
           motion coprocessor so the music can follow your pace.
         NSAppleMusicUsageDescription: >-
-          Pacer connects to Apple Music to play your playlists and pick
-          songs that match your running cadence.
+          Pacer plays your playlists and songs while you run, and reads their
+          titles and BPM to match them to your running cadence.
         UIBackgroundModes:
           - audio
 

@@ -8,6 +8,8 @@ final class SimulatedCadenceProvider: CadenceProviding, @unchecked Sendable {
     let id: CadenceSource = .simulator
     let label = "Cadence Simulator"
 
+    var onFailure: ((CadenceProviderError) -> Void)?
+
     private let lock = NSLock()
     private var core: SimulatedRunnerCore
     private var timer: Timer?

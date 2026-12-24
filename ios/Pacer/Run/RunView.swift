@@ -2,10 +2,14 @@ import SwiftUI
 import PacerKit
 
 /// The flagship Pacer screen: glanceable while running, dark, huge numbers.
+/// Start / Pause / End stay pinned to the bottom in every state.
 struct RunView: View {
     @Environment(RunCoordinator.self) private var coordinator
+    @Environment(\.openURL) private var openURL
     @AppStorage("showDiagnostics") private var showDiagnostics = false
     @State private var showSummary = false
+    @State private var showMusic = false
+    @State private var confirmEnd = false
 
     var body: some View {
         @Bindable var coordinator = coordinator
@@ -17,6 +21,10 @@ struct RunView: View {
                 VStack(spacing: 18) {
                     header
 
+                    if let notice = coordinator.notice {
+                        NoticeCard(notice: notice) { act(on: notice) }
+                    }
+
                     CadenceDial(
                         spm: coordinator.smoothedSpm,
                         pulse: coordinator.beatPulse,
@@ -24,58 +32,64 @@ struct RunView: View {
                     )
                     .padding(.top, 4)
 
-                    targetReadout
+                    if coordinator.isActive { targetReadout }
 
                     ModeSwitcher(mode: $coordinator.mode)
 
                     if coordinator.mode == .paceMe {
                         TargetAdjuster(targetSpm: $coordinator.paceTargetSpm)
-                        if let gap = coordinator.paceGapSpm, gap != 0 {
-                            Text(gap > 0 ? "+\(gap) SPM to target" : "\(gap) SPM over target")
-                                .font(.system(size: 15, weight: .bold, design: .rounded))
-                                .foregroundStyle(abs(gap) <= 4 ? Theme.accent : Theme.warn)
-                                .contentTransition(.numericText())
-                        }
+                    } else if !coordinator.isActive {
+                        Text("Run naturally. The music finds your cadence and moves with you.")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textSecondary)
+                            .multilineTextAlignment(.center)
                     }
 
-                    NowPlayingCard(
-                        track: coordinator.currentTrack,
-                        tempoStatus: coordinator.tempoStatus,
-                        isPlaying: coordinator.isMusicPlaying
-                    )
-
-                    musicControls
-
-                    if coordinator.providerKind == .tap, coordinator.runState == .running {
-                        tapPad
+                    if coordinator.isActive {
+                        NowPlayingCard(
+                            track: coordinator.currentTrack,
+                            audibleSpm: coordinator.audibleSpm,
+                            isPlaying: coordinator.isMusicPlaying
+                        )
+                        musicControls
+                        if coordinator.providerKind == .tap { tapPad }
+                        UpNextList(queue: coordinator.upNext)
+                    } else {
+                        musicSourceRow
                     }
-
-                    UpNextList(queue: coordinator.upNext)
 
                     if showDiagnostics {
                         DiagnosticsPanel(coordinator: coordinator)
                     }
-
-                    if let error = coordinator.lastError {
-                        Text(error)
-                            .font(.system(size: 13, design: .rounded))
-                            .foregroundStyle(Theme.warn)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .pacerCard()
-                    }
-
-                    startStopControls
-                        .padding(.bottom, 24)
                 }
                 .padding(.horizontal, 16)
+                .padding(.bottom, 16)
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            startStopControls
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Theme.background.opacity(0.92))
+        }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showMusic) { MusicSetupView() }
         .sheet(isPresented: $showSummary) {
             if let summary = coordinator.lastSummary {
-                SessionSummaryView(summary: summary)
+                SessionSummaryView(summary: summary, logURL: coordinator.lastLogURL)
                     .presentationDetents([.large])
             }
+        }
+    }
+
+    private func act(on notice: RunNotice) {
+        switch notice.action {
+        case .openSettings:
+            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        case .chooseMusic:
+            showMusic = true
+        case nil:
+            break
         }
     }
 
@@ -86,53 +100,87 @@ struct RunView: View {
                     .font(.system(size: 14, weight: .black, design: .rounded))
                     .tracking(5)
                     .foregroundStyle(Theme.accent)
-                Text(elapsedString)
+                Text(formatDuration(coordinator.elapsed))
                     .font(.system(size: 26, weight: .heavy, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(Theme.textPrimary)
                     .contentTransition(.numericText())
+                    .accessibilityLabel("Run time \(formatDuration(coordinator.elapsed))")
             }
             Spacer()
-            SyncStatePill(state: coordinator.syncState)
+            VStack(alignment: .trailing, spacing: 6) {
+                SyncStatePill(state: coordinator.syncState)
+                if coordinator.providerKind != .coreMotion {
+                    // Never let made-up cadence pass for a real measurement.
+                    Text(coordinator.providerKind == .simulator ? "SIMULATED CADENCE" : "TAPPED CADENCE")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .tracking(1)
+                        .foregroundStyle(Theme.warn)
+                }
+            }
         }
         .padding(.top, 8)
     }
 
     private var targetReadout: some View {
-        HStack(spacing: 28) {
+        VStack(spacing: 6) {
             StatNumeral(
                 value: coordinator.musicalTargetSpm.map(String.init) ?? "—",
-                unit: "MUSIC TARGET",
+                unit: coordinator.mode == .paceMe ? "YOUR TARGET" : "MUSIC TARGET",
                 color: Theme.accentAlt,
                 size: 40
             )
-            if coordinator.mode == .followMe {
-                StatNumeral(
-                    value: pendingLabel,
-                    unit: "ENGINE",
-                    color: Theme.textSecondary,
-                    size: 40
-                )
+            if let gap = coordinator.paceGapSpm {
+                Text(gapText(gap))
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundStyle(abs(gap) <= 4 ? Theme.accent : Theme.warn)
+                    .contentTransition(.numericText())
             }
         }
+        .accessibilityElement(children: .combine)
     }
 
-    private var pendingLabel: String {
-        if let pending = coordinator.pendingRetarget {
-            return "→\(pending.candidateSpm)"
+    private func gapText(_ gap: Int) -> String {
+        if abs(gap) <= 2 { return "On pace" }
+        return gap > 0 ? "Quicker steps: \(gap) to go" : "Ease off: \(-gap) over"
+    }
+
+    private var musicSourceRow: some View {
+        Button { showMusic = true } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "music.note.list")
+                    .font(.title3.bold())
+                    .foregroundStyle(Theme.accentAlt)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Music")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                    Text(musicTitle)
+                        .font(.headline)
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(Theme.textTertiary)
+            }
+            .pacerCard()
         }
-        switch coordinator.engineState {
-        case .idle: return "idle"
-        case .acquiring: return "..."
-        case .locked: return "lock"
-        case .stopped: return "stop"
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("musicSource")
+        .accessibilityHint("Choose what plays during your run")
+    }
+
+    private var musicTitle: String {
+        switch coordinator.musicSource {
+        case .demo: "Pacer Beats"
+        case .local: "My Music (\(coordinator.library.items.count) songs)"
+        case .appleMusic: coordinator.applePlaylistName.map { "Apple Music: \($0)" } ?? "Apple Music"
         }
     }
 
     private var musicControls: some View {
         HStack(spacing: 14) {
             Button {
-                Task { await coordinator.togglePlayback() }
+                coordinator.togglePlayback()
             } label: {
                 Image(systemName: coordinator.isMusicPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 24, weight: .bold))
@@ -141,18 +189,22 @@ struct RunView: View {
                     .foregroundStyle(Theme.textPrimary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(coordinator.isMusicPlaying ? "Pause music" : "Play music")
 
             Button {
-                Task { await coordinator.skip() }
+                coordinator.skip()
             } label: {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 22, weight: .bold))
                     .frame(width: 68, height: 68)
-                    .background(Theme.surface, in: Circle())
-                    .foregroundStyle(Theme.textSecondary)
+                    .background(Theme.surfaceRaised, in: Circle())
+                    .foregroundStyle(Theme.textPrimary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Next song")
         }
+        .disabled(coordinator.runState != .running)
+        .opacity(coordinator.runState == .running ? 1 : 0.4)
     }
 
     private var tapPad: some View {
@@ -190,11 +242,13 @@ struct RunView: View {
                         .frame(height: 62)
                         .background(Theme.accent, in: Capsule())
                         .foregroundStyle(.black)
+                        .opacity(coordinator.isStarting ? 0.5 : 1)
                 }
                 .buttonStyle(.plain)
+                .disabled(coordinator.isStarting)
             case .running, .paused:
                 Button {
-                    Task { await coordinator.togglePause() }
+                    coordinator.togglePause()
                 } label: {
                     Label(
                         coordinator.runState == .paused ? "Resume" : "Pause",
@@ -209,10 +263,7 @@ struct RunView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    Task {
-                        await coordinator.endRun()
-                        showSummary = coordinator.lastSummary != nil
-                    }
+                    confirmEnd = true
                 } label: {
                     Label("End", systemImage: "stop.fill")
                         .font(.system(size: 17, weight: .heavy, design: .rounded))
@@ -222,14 +273,47 @@ struct RunView: View {
                         .foregroundStyle(.black)
                 }
                 .buttonStyle(.plain)
+                // One accidental tap must not end a run.
+                .confirmationDialog("End this run?", isPresented: $confirmEnd, titleVisibility: .visible) {
+                    Button("End Run", role: .destructive) {
+                        Task {
+                            await coordinator.endRun()
+                            showSummary = coordinator.lastSummary != nil
+                        }
+                    }
+                    Button("Keep Running", role: .cancel) {}
+                }
             }
         }
     }
+}
 
-    private var elapsedString: String {
-        let total = Int(coordinator.elapsed)
-        let minutes = total / 60
-        let seconds = total % 60
-        return String(format: "%d:%02d", minutes, seconds)
+func formatDuration(_ seconds: TimeInterval) -> String {
+    let total = max(0, Int(seconds))
+    return total >= 3600
+        ? String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+        : String(format: "%d:%02d", total / 60, total % 60)
+}
+
+/// A problem in plain words, with the button that fixes it.
+struct NoticeCard: View {
+    let notice: RunNotice
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(notice.text, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.warn)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let kind = notice.action {
+                Button(kind == .openSettings ? "Open Settings" : "Choose Music", action: action)
+                    .font(.subheadline.bold())
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.warn)
+                    .foregroundStyle(.black)
+            }
+        }
+        .pacerCard()
     }
 }

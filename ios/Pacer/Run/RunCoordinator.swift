@@ -8,11 +8,24 @@ enum CadenceProviderKind: String, CaseIterable, Identifiable {
     case tap = "Manual Tap"
 
     var id: String { rawValue }
+
+    /// The real sensor wherever there is one. (The simulated runner used to
+    /// be the default everywhere, including on an actual run.)
+    static var standard: CadenceProviderKind { CoreMotionCadenceProvider.isAvailable ? .coreMotion : .simulator }
+
+    var source: CadenceSource {
+        switch self {
+        case .coreMotion: .coreMotion
+        case .simulator: .simulator
+        case .tap: .tap
+        }
+    }
 }
 
 /// Which music source plays.
 enum MusicSourceKind: String, CaseIterable, Identifiable {
-    case demo = "Demo Mode"
+    case demo = "Pacer Beats"
+    case local = "My Music"
     case appleMusic = "Apple Music"
 
     var id: String { rawValue }
@@ -20,12 +33,21 @@ enum MusicSourceKind: String, CaseIterable, Identifiable {
 
 /// How the music currently relates to the runner — drives the status pill.
 enum MusicSyncState: String {
-    case waiting = "Waiting for cadence"
+    case ready = "Ready"
+    case finding = "Finding your stride"
     case matching = "On your beat"
-    case catchingUp = "Catching up"
+    case speedingUp = "Speeding up"
     case slowingDown = "Slowing down"
-    case selecting = "Choosing tracks"
-    case stopped = "Paused"
+    case natural = "Natural tempo"
+    case standing = "Standing by"
+    case paused = "Paused"
+}
+
+/// Something the runner should know, with a way to fix it when there is one.
+struct RunNotice: Equatable {
+    enum Action: Equatable { case openSettings, chooseMusic }
+    var text: String
+    var action: Action?
 }
 
 struct DiagnosticsEvent: Identifiable {
@@ -34,188 +56,242 @@ struct DiagnosticsEvent: Identifiable {
     let text: String
 }
 
-/// RunCoordinator — the conductor of a run session.
+/// RunCoordinator — wires a run together.
 ///
-///     CadenceProvider → CadenceEngine → target SPM
-///        → (Follow Me: engine target | Pace Me: user target)
-///        → Sequencer (Up Next) + TempoEngine / MusicProvider
+///     CadenceProvider → CadenceEngine → MusicDirector → MusicProvider
+///                              └→ SessionRecorder / RunLog
 ///
-/// All business rules live in PacerKit; this class only wires platform
-/// services together and exposes observable state to SwiftUI.
+/// Every decision is made in PacerKit; this class connects platform services
+/// and exposes observable state to SwiftUI.
 @MainActor
 @Observable
 final class RunCoordinator {
-    enum RunState: String {
-        case idle, running, paused, ended
-    }
+    enum RunState: String { case idle, running, paused, ended }
 
-    // MARK: Configuration
+    // MARK: Configuration (persisted)
     var mode: RunMode = .followMe {
-        didSet { handleModeChange() }
+        didSet { if mode != oldValue { modeChanged() } }
     }
-    var providerKind: CadenceProviderKind = .simulator
-    var musicSource: MusicSourceKind = .demo
-    /// Pace Me user-selected target.
+    var providerKind: CadenceProviderKind = .standard {
+        didSet { defaults.set(providerKind.rawValue, forKey: "cadenceSource") }
+    }
+    var musicSource: MusicSourceKind = .demo {
+        didSet { if musicSource != oldValue { musicSourceChanged() } }
+    }
+    /// Pace Me target.
     var paceTargetSpm: Int = 165 {
-        didSet { handlePaceTargetChange(oldValue: oldValue) }
+        didSet { if paceTargetSpm != oldValue { paceTargetChanged() } }
     }
+    private(set) var applePlaylistID: String?
+    private(set) var applePlaylistName: String?
 
     // MARK: Live state
     private(set) var runState: RunState = .idle
+    private(set) var isStarting = false
     private(set) var rawSpm: Double?
     private(set) var smoothedSpm: Double?
     private(set) var engineTargetSpm: Int?
     private(set) var engineState: CadenceEngineState = .idle
-    private(set) var pendingRetarget: (candidateSpm: Int, since: TimeInterval)?
-    private(set) var startedAt: Date?
     private(set) var elapsed: TimeInterval = 0
-    private(set) var syncState: MusicSyncState = .waiting
-    private(set) var lastDecision: CadenceDecision?
     private(set) var diagnostics: [DiagnosticsEvent] = []
     private(set) var beatPulse: Int = 0
+    private(set) var notice: RunNotice?
+    private(set) var lastSummary: SessionRecorder.Summary?
+    private(set) var lastLogURL: URL?
 
     // MARK: Music state
     private(set) var trackPool: [PacerTrack] = []
     private(set) var currentTrack: PacerTrack?
     private(set) var upNext: [RankedTrack] = []
     private(set) var isMusicPlaying = false
-    private(set) var tempoStatus = TempoEngineStatus()
-    private(set) var recentlyPlayedIDs: [String] = []
-    private(set) var skippedIDs: [String] = []
-    private(set) var lastSummary: SessionRecorder.Summary?
-    private(set) var lastError: String?
+    private(set) var plan: TempoPlan?
+    /// Playback rate sounding right now.
+    private(set) var audibleRate: Double = 1
 
-    /// The musical target the system is currently aiming at.
-    var musicalTargetSpm: Int? {
-        mode == .paceMe ? paceTargetSpm : engineTargetSpm
+    var isActive: Bool { runState == .running || runState == .paused }
+
+    /// The cadence the music aims at; nil while Follow Me is still listening.
+    var musicalTargetSpm: Int? { mode == .paceMe ? paceTargetSpm : engineTargetSpm }
+
+    /// The cadence the audible music invites right now.
+    var audibleSpm: Double? {
+        guard isMusicPlaying, let plan else { return nil }
+        return plan.sourceBpm * audibleRate * plan.multiplier
     }
 
-    /// Pace Me helper: signed gap between target and current smoothed cadence.
+    /// Pace Me helper: signed gap between target and current cadence.
     var paceGapSpm: Int? {
-        guard mode == .paceMe, let smoothed = smoothedSpm, smoothed > 0 else { return nil }
-        return paceTargetSpm - Int(smoothed.rounded())
+        guard mode == .paceMe, let smoothedSpm, smoothedSpm > 0 else { return nil }
+        return paceTargetSpm - Int(smoothedSpm.rounded())
+    }
+
+    var syncState: MusicSyncState {
+        guard isActive else { return .ready }
+        guard runState == .running, isMusicPlaying else { return .paused }
+        if engineState == .stopped { return .standing }
+        guard let target = musicalTargetSpm else { return .finding }
+        guard let audibleSpm else { return .natural }
+        let gap = audibleSpm - Double(target)
+        if abs(gap) <= 3 { return .matching }
+        // Cannot get closer with this track: say so rather than "speeding up".
+        if let plan, abs(audibleSpm - plan.perceivedSpm) < 1 { return .natural }
+        return gap < 0 ? .speedingUp : .slowingDown
     }
 
     // MARK: Internals
+    private let defaults: UserDefaults
     private var engine = CadenceEngine()
+    private var director: MusicDirector?
     private var recorder: SessionRecorder?
+    private var runLog: RunLog?
+    private var recordID = UUID()
     private var provider: (any CadenceProviding)?
     private var consumeTask: Task<Void, Never>?
     private var ticker: Timer?
     private var beatTimer: Timer?
+    private var secondsSinceSave = 0
+    private var playFailures = 0
+    /// Commands run strictly one after another; `play` can take seconds on a
+    /// streaming source and a later tempo change must not overtake it.
+    private var commandChain: Task<Void, Never>?
 
-    let tempoEngine = DemoTempoEngine()
-    @ObservationIgnored private lazy var demoProvider = DemoMusicProvider(tempoEngine: tempoEngine)
-    @ObservationIgnored private lazy var appleProvider = AppleMusicProvider()
+    let library: LocalMusicLibrary
     let tapProvider = ManualTapCadenceProvider()
     let simulatorProvider = SimulatedCadenceProvider()
+    @ObservationIgnored private let audioEngine = AdaptiveAudioEngine()
+    @ObservationIgnored private lazy var demoProvider = DemoMusicProvider(engine: audioEngine)
+    @ObservationIgnored private lazy var localProvider = LocalMusicProvider(engine: audioEngine, library: library)
+    @ObservationIgnored private lazy var appleProvider = AppleMusicProvider()
+    @ObservationIgnored private lazy var remote = NowPlayingController(coordinator: self)
 
     var activeMusicProvider: any MusicProviding {
-        if musicSource == .demo {
-            return demoProvider
+        switch musicSource {
+        case .demo: demoProvider
+        case .local: localProvider
+        case .appleMusic: appleProvider
         }
-        return appleProvider
     }
 
-    init() {
-        tempoEngine.onStatusChange = { [weak self] status in
-            Task { @MainActor [weak self] in
-                self?.tempoStatus = status
-            }
+    init(defaults: UserDefaults = .standard, library: LocalMusicLibrary? = nil) {
+        self.defaults = defaults
+        self.library = library ?? LocalMusicLibrary()
+        if let saved = defaults.string(forKey: "runMode").flatMap(RunMode.init(rawValue:)) { mode = saved }
+        if let saved = defaults.string(forKey: "musicSource").flatMap(MusicSourceKind.init(rawValue:)) {
+            musicSource = saved
         }
-        trackPool = DemoMusicProvider.demoTracks
-        refreshQueue()
+        if let saved = defaults.string(forKey: "cadenceSource").flatMap(CadenceProviderKind.init(rawValue:)) {
+            providerKind = saved
+        }
+        let pace = defaults.integer(forKey: "paceTargetSpm")
+        if (120...200).contains(pace) { paceTargetSpm = pace }
+        applePlaylistID = defaults.string(forKey: "applePlaylistID")
+        applePlaylistName = defaults.string(forKey: "applePlaylistName")
     }
 
     // MARK: - Run lifecycle
 
     func startRun() async {
-        guard runState == .idle || runState == .ended else { return }
-        lastError = nil
-        engine = CadenceEngine()
-        recorder = SessionRecorder(
-            startedAt: Date(),
-            mode: mode,
-            requestedTargetSpm: mode == .paceMe ? paceTargetSpm : nil,
-            cadenceSource: cadenceSource(for: providerKind)
-        )
-        startedAt = Date()
-        elapsed = 0
-        recentlyPlayedIDs = []
-        skippedIDs = []
+        guard !isActive, !isStarting else { return }
+        isStarting = true
+        defer { isStarting = false }
+        notice = nil
         lastSummary = nil
+        lastLogURL = nil
+        engine = CadenceEngine()
+        rawSpm = nil
+        smoothedSpm = nil
+        engineTargetSpm = nil
+        engineState = .idle
+        elapsed = 0
+        diagnostics = []
+        playFailures = 0
 
-        let provider = makeProvider()
-        self.provider = provider
+        guard await loadTrackPool() else { return }
+
+        // Pace Me does not need a sensor to be useful; Follow Me does.
+        var cadenceNotice: RunNotice?
         do {
-            try await provider.start()
+            try await startCadence()
         } catch {
-            lastError = error.localizedDescription
-            log("cadence provider failed: \(error.localizedDescription)")
-            self.provider = nil
-            return
+            cadenceNotice = notice(for: error)
+            log("cadence unavailable: \(error.localizedDescription)")
+            guard mode == .paceMe else {
+                notice = cadenceNotice
+                return
+            }
         }
 
+        let now = Date()
+        recordID = UUID()
+        recorder = SessionRecorder(
+            startedAt: now, mode: mode,
+            requestedTargetSpm: mode == .paceMe ? paceTargetSpm : nil,
+            cadenceSource: providerKind.source
+        )
+        runLog = RunLog(startedAt: now)
+        var director = MusicDirector(
+            mode: mode, paceTargetSpm: paceTargetSpm, warmupSpm: warmupSpm,
+            limits: activeMusicProvider.capabilities.limits
+        )
+        director.setPool(trackPool)
+        self.director = director
+
+        activeMusicProvider.onEvent = { [weak self] in self?.handle(musicEvent: $0) }
         runState = .running
-        syncState = .waiting
-        log("run started — \(mode.displayName), \(provider.label), \(musicSource.rawValue)")
-
-        consumeTask = Task { [weak self] in
-            for await sample in provider.cadenceStream {
-                await self?.ingest(sample: sample)
-            }
-        }
-
-        let ticker = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.tickSecond()
-            }
-        }
-        RunLoop.main.add(ticker, forMode: .common)
-        self.ticker = ticker
-
-        await loadTrackPool()
-        if mode == .paceMe {
-            await retargetMusic(to: paceTargetSpm, reason: "pace me target")
-        }
+        notice = cadenceNotice
+        log("run started: \(mode.displayName), \(providerKind.rawValue), \(musicSource.rawValue)")
+        startTicker()
         startBeatClock()
+        remote.activate()
+        direct { $0.start(now: now) }
     }
 
     func endRun() async {
-        guard runState == .running || runState == .paused else { return }
-        provider?.stop()
-        provider = nil
-        consumeTask?.cancel()
-        consumeTask = nil
+        guard isActive else { return }
+        let now = Date()
+        stopCadence()
         ticker?.invalidate()
         ticker = nil
-        stopBeatClock()
-        await activeMusicProvider.stopPlayback()
-        isMusicPlaying = false
+        beatTimer?.invalidate()
+        beatTimer = nil
         runState = .ended
-        syncState = .stopped
+        director = nil
+        await commandChain?.value
+        commandChain = nil
+        await activeMusicProvider.stopPlayback()
+        activeMusicProvider.onEvent = nil
+        remote.deactivate()
+        isMusicPlaying = false
+        currentTrack = nil
+        plan = nil
+        log("run ended")
 
         if let recorder {
-            let summary = recorder.summary(endedAt: Date())
+            let summary = recorder.summary(endedAt: now)
+            lastLogURL = writeLog()
             lastSummary = summary
+            if let average = summary.averageCadence, summary.activeDuration > 120 {
+                defaults.set(average, forKey: "lastAverageCadence")
+            }
             await persist(summary: summary)
         }
         recorder = nil
-        log("run ended")
+        runLog = nil
     }
 
-    func togglePause() async {
+    func togglePause() {
+        let now = Date()
         switch runState {
         case .running:
             runState = .paused
-            await activeMusicProvider.pause()
-            isMusicPlaying = false
-            syncState = .stopped
+            recorder?.pause(at: now)
+            log("run paused")
+            direct { $0.pauseByUser() }
         case .paused:
             runState = .running
-            try? await activeMusicProvider.resume()
-            isMusicPlaying = true
-            syncState = .waiting
+            recorder?.resume(at: now)
+            log("run resumed")
+            direct { $0.resumeByUser(now: now) }
         default:
             break
         }
@@ -223,307 +299,366 @@ final class RunCoordinator {
 
     // MARK: - Music controls
 
-    func togglePlayback() async {
-        if isMusicPlaying {
-            await activeMusicProvider.pause()
-            isMusicPlaying = false
+    func togglePlayback() {
+        guard runState == .running else { return }
+        let playing = isMusicPlaying
+        direct { playing ? $0.pauseByUser() : $0.resumeByUser(now: Date()) }
+    }
+
+    func skip() {
+        guard runState == .running else { return }
+        direct { $0.skip(now: Date()) }
+    }
+
+    func selectApplePlaylist(_ playlist: PacerPlaylist) {
+        applePlaylistID = playlist.providerPlaylistID
+        applePlaylistName = playlist.name
+        defaults.set(playlist.providerPlaylistID, forKey: "applePlaylistID")
+        defaults.set(playlist.name, forKey: "applePlaylistName")
+        trackPool = []
+    }
+
+    func setBpm(_ bpm: Double, for track: PacerTrack) {
+        if track.provider == .local {
+            library.setBpm(bpm, for: track.id)
         } else {
-            do {
-                if activeMusicProvider.playbackState.track == nil {
-                    await playBestTrack(reason: "user pressed play")
-                } else {
-                    try await activeMusicProvider.resume()
-                }
-                isMusicPlaying = true
-            } catch {
-                lastError = error.localizedDescription
+            BpmStore.shared[track.id] = bpm
+        }
+        trackPool = trackPool.map { $0.id == track.id ? $0.with(bpm: bpm) : $0 }
+        direct { $0.updateBpm(trackID: track.id, bpm: bpm, now: Date()) }
+    }
+
+    // MARK: - Cadence
+
+    private var warmupSpm: Int {
+        let last = defaults.double(forKey: "lastAverageCadence")
+        return last > 0 ? Int(min(185, max(140, last)).rounded()) : 160
+    }
+
+    private func startCadence() async throws {
+        let provider: any CadenceProviding = switch providerKind {
+        case .coreMotion: CoreMotionCadenceProvider()
+        case .simulator: simulatorProvider
+        case .tap: tapProvider
+        }
+        provider.onFailure = { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.notice = self.notice(for: error)
+                self.log("cadence failed: \(error.localizedDescription)")
             }
         }
-    }
-
-    func skip() async {
-        if let current = currentTrack {
-            skippedIDs.append(current.id)
-            log("skipped \(current.name)")
+        try await provider.start()
+        self.provider = provider
+        let stream = provider.cadenceStream
+        consumeTask = Task { [weak self] in
+            for await sample in stream { self?.ingest(sample) }
         }
-        await playBestTrack(reason: "user skipped")
     }
 
-    // MARK: - Sample pipeline
-
-    private func ingest(sample: CadenceSample) async {
-        guard runState == .running else { return }
-        let update = engine.addSample(sample)
-        apply(update: update, raw: sample.spm)
+    private func stopCadence() {
+        provider?.stop()
+        provider?.onFailure = nil
+        provider = nil
+        consumeTask?.cancel()
+        consumeTask = nil
     }
 
-    private func tickSecond() {
+    private func ingest(_ sample: CadenceSample) {
         guard runState == .running else { return }
-        if let startedAt {
-            elapsed = Date().timeIntervalSince(startedAt)
+        apply(engine.addSample(sample), raw: sample.spm)
+    }
+
+    private func startTicker() {
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
         }
-        let update = engine.tick(now: Date())
-        apply(update: update, raw: nil)
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
     }
 
-    private func apply(update: CadenceEngineUpdate, raw: Double?) {
+    private func tick() {
+        guard isActive else { return }
+        let now = Date()
+        elapsed = recorder?.activeDuration(at: now) ?? 0
+        audibleRate = activeMusicProvider.audibleRate
+        activeMusicProvider.poll()
+        guard runState == .running else { return }
+        apply(engine.tick(now: now), raw: nil)
+        direct { $0.tick(now: now) }
+
+        if providerKind == .coreMotion, notice == nil, engineState == .idle, elapsed > 30 {
+            notice = RunNotice(text: "No steps detected yet. Keep your iPhone on you, in a pocket, belt or armband.")
+        } else if engineState == .locked, notice?.text.hasPrefix("No steps") == true {
+            notice = nil
+        }
+
+        secondsSinceSave += 1
+        if secondsSinceSave >= 30 {
+            secondsSinceSave = 0
+            checkpoint(now: now)
+        }
+    }
+
+    private func apply(_ update: CadenceEngineUpdate, raw: Double?) {
         rawSpm = update.rawSpm
         smoothedSpm = update.smoothedSpm
         engineTargetSpm = update.targetSpm
         engineState = update.state
-        pendingRetarget = update.pending
 
         if let raw {
-            recorder?.recordSample(t: update.at, raw: raw, smoothed: update.smoothedSpm)
-        }
-
-        if let decision = update.decision {
-            lastDecision = decision
-            recorder?.recordDecision(decision)
-            log("engine: \(decision.reason)")
-
-            switch decision.kind {
-            case .initialLock, .retarget:
-                if mode == .followMe, let target = decision.targetSpm {
-                    Task { await self.retargetMusic(to: target, reason: decision.reason) }
-                }
-            case .stop:
-                syncState = .waiting
-                if musicSource == .demo {
-                    tempoEngine.pause()
-                    isMusicPlaying = false
-                    log("music paused — runner stopped")
-                }
-            case .resume:
-                if musicSource == .demo, runState == .running {
-                    try? tempoEngine.play()
-                    isMusicPlaying = true
-                }
-            }
-        }
-
-        updateSyncState()
-    }
-
-    // MARK: - Music targeting
-
-    private func retargetMusic(to targetSpm: Int, reason: String) async {
-        refreshQueue()
-        guard isMusicPlaying || musicSource == .demo else { return }
-
-        if musicSource == .demo {
-            let target = Double(targetSpm)
-            let currentMatch = BpmMatcher.match(cadenceSpm: target, trackBpm: currentTrack?.bpm)
-            // Stay on the current loop if a musically small stretch reaches
-            // the target; otherwise let the sequencer pick a closer track.
-            if let match = currentMatch, (0.8...1.25).contains(match.recommendedPlaybackRate) {
-                tempoEngine.setTargetBpm(match.recommendedTargetTempo, ramp: 2.5)
-                log("tempo-shift → \(Int(match.recommendedTargetTempo.rounded())) BPM (rate \(String(format: "%.2f", match.recommendedPlaybackRate))) — \(reason)")
-            } else if isMusicPlaying {
-                await playBestTrack(reason: "target \(targetSpm) SPM outside stretch range")
-            }
-        } else {
-            // Apple Music: no tempo manipulation is permitted — the queue
-            // adapts and the next selection happens on skip/track end.
-            log("queue reranked for \(targetSpm) SPM — \(reason)")
-        }
-    }
-
-    private func playBestTrack(reason: String) async {
-        guard let target = musicalTargetSpm ?? engineTargetSpm else {
-            syncState = .waiting
-            return
-        }
-        let context = SequencerContext(
-            targetSpm: Double(target),
-            currentTrack: currentTrack,
-            recentlyPlayedIDs: recentlyPlayedIDs,
-            skippedIDs: skippedIDs
-        )
-        guard let next = Sequencer.pickNextTrack(trackPool, context: context) else { return }
-        do {
-            try await activeMusicProvider.play(track: next.track)
-            currentTrack = next.track
-            recentlyPlayedIDs.append(next.track.id)
-            if recentlyPlayedIDs.count > 10 {
-                recentlyPlayedIDs.removeFirst(recentlyPlayedIDs.count - 10)
-            }
-            isMusicPlaying = true
-            recorder?.recordSongStart(
-                t: Date(), trackID: next.track.id, name: next.track.name, artist: next.track.artist
+            recorder?.recordSample(t: update.at, raw: raw, smoothed: update.smoothedSpm, musicSpm: audibleSpm)
+            runLog?.append(
+                .init(raw: raw, smoothed: update.smoothedSpm, targetSpm: musicalTargetSpm,
+                      musicSpm: audibleSpm, state: update.state.rawValue),
+                at: update.at
             )
-            log("now playing \(next.track.name) — \(reason)")
-
-            // Demo mode: immediately stretch the fresh track onto the target.
-            if musicSource == .demo,
-               let match = BpmMatcher.match(cadenceSpm: Double(target), trackBpm: next.track.bpm) {
-                tempoEngine.setTargetBpm(match.recommendedTargetTempo, ramp: 1.5)
-            }
-            refreshQueue()
-        } catch {
-            lastError = error.localizedDescription
-            log("playback failed: \(error.localizedDescription)")
+        }
+        if let decision = update.decision {
+            recorder?.recordDecision(decision)
+            log("cadence \(decision.kind.rawValue): \(decision.reason)")
+            direct { $0.handle(decision, now: update.at) }
         }
     }
 
-    private func refreshQueue() {
-        let target = musicalTargetSpm ?? 160
-        let context = SequencerContext(
-            targetSpm: Double(target),
-            currentTrack: currentTrack,
-            recentlyPlayedIDs: recentlyPlayedIDs,
-            skippedIDs: skippedIDs
-        )
-        upNext = Sequencer.buildQueue(trackPool, context: context, length: 5)
+    // MARK: - Director
+
+    /// Let the director decide, mirror its state, then carry out its commands.
+    private func direct(_ decide: (inout MusicDirector) -> [MusicCommand]) {
+        guard var director else { return }
+        let commands = decide(&director)
+        self.director = director
+        if currentTrack != director.currentTrack { currentTrack = director.currentTrack }
+        if isMusicPlaying != director.isPlaying { isMusicPlaying = director.isPlaying }
+        if plan != director.plan { plan = director.plan }
+        if upNext.map(\.id) != director.upNext.map(\.id) || upNext.first?.match != director.upNext.first?.match {
+            upNext = director.upNext
+        }
+        guard !commands.isEmpty else { return }
+
+        let previous = commandChain
+        let upcoming = director.upNext.map(\.track)
+        commandChain = Task { [weak self] in
+            await previous?.value
+            for command in commands { await self?.perform(command, upcoming: upcoming) }
+        }
     }
 
-    private func loadTrackPool() async {
-        do {
-            let playlists = try await activeMusicProvider.playlists()
-            if let first = playlists.first {
-                if first.tracks.isEmpty {
-                    trackPool = try await activeMusicProvider.tracks(inPlaylist: first.providerPlaylistID)
+    private func perform(_ command: MusicCommand, upcoming: [PacerTrack]) async {
+        guard isActive else { return }
+        let music = activeMusicProvider
+        switch command {
+        case .play(let track, let plan, let reason):
+            do {
+                try await music.play(track: track, rate: plan?.rate ?? 1, upcoming: upcoming)
+                playFailures = 0
+                recorder?.recordSongStart(t: Date(), trackID: track.id, name: track.name, artist: track.artist)
+                log("playing \(track.name) at \(Self.describe(plan)) (\(reason))")
+            } catch {
+                playFailures += 1
+                log("could not play \(track.name): \(error.localizedDescription)")
+                if playFailures >= 3 {
+                    // Not the track's fault (no subscription, no network, …):
+                    // don't burn through the whole playlist.
+                    notice = RunNotice(text: "Music could not start: \(error.localizedDescription)", action: .chooseMusic)
+                    direct { $0.pauseByUser() }
                 } else {
-                    trackPool = first.tracks
+                    direct { $0.playbackFailed(trackID: track.id, now: Date()) }
                 }
             }
+        case .setTempo(let plan, let ramp, let reason):
+            await music.setRate(plan.rate, ramp: ramp)
+            await music.upcomingChanged(upcoming)
+            log("tempo to \(Self.describe(plan)) (\(reason))")
+        case .duck:
+            music.setDucked(true)
+            log("runner stopped, music lowered")
+        case .unduck:
+            music.setDucked(false)
+        case .pause:
+            await music.pause()
+            log("music paused")
+        case .resume:
+            do {
+                try await music.resume()
+                if let plan = director?.plan { await music.setRate(plan.rate, ramp: 1.5) }
+                log("music resumed")
+            } catch {
+                log("could not resume: \(error.localizedDescription)")
+                notice = RunNotice(text: "Music could not resume. Press play to try again.")
+                direct { $0.pauseByUser() }
+            }
+        case .exhausted:
+            notice = RunNotice(text: "None of these songs could be played.", action: .chooseMusic)
+            log("no playable track left")
+        }
+        audibleRate = music.audibleRate
+        remote.update()
+    }
+
+    private func handle(musicEvent event: MusicEvent) {
+        let now = Date()
+        switch event {
+        case .trackEnding:
+            direct { $0.trackFinished(now: now) }
+        case .advanced(let track):
+            let known = trackPool.first { $0.id == track.id } ?? track
+            recorder?.recordSongStart(t: now, trackID: known.id, name: known.name, artist: known.artist)
+            log("queue moved on to \(known.name)")
+            direct { $0.adopt(known, now: now) }
+        case .interrupted:
+            log("audio interrupted")
+            direct { $0.interruptionBegan(); return [] }
+        case .interruptionEnded(let shouldResume):
+            log("interruption ended, resume=\(shouldResume)")
+            direct { $0.interruptionEnded(shouldResume: shouldResume) }
+        case .outputLost:
+            log("headphones disconnected")
+            notice = RunNotice(text: "Headphones disconnected. Press play to continue.")
+            direct { $0.interruptionBegan(); return [] }
+        case .pausedExternally:
+            direct { _ = $0.pauseByUser(); return [] }
+        case .resumedExternally:
+            direct { _ = $0.resumeByUser(now: now); return [] }
+        case .tempoControlLost:
+            log("player ignored the tempo change")
+            notice = RunNotice(text: "Apple Music is not accepting tempo changes, so Pacer will match by choosing songs instead.")
+            direct { $0.tempoControlLost(); return [] }
+        case .failed(let why):
+            notice = RunNotice(text: "Playback stopped: \(why)")
+            direct { $0.interruptionBegan(); return [] }
+        }
+    }
+
+    private static func describe(_ plan: TempoPlan?) -> String {
+        guard let plan else { return "natural speed, BPM unknown" }
+        return String(format: "%.0f SPM, rate %.2f", plan.perceivedSpm, plan.rate)
+    }
+
+    // MARK: - Configuration changes
+
+    private func modeChanged() {
+        defaults.set(mode.rawValue, forKey: "runMode")
+        guard isActive else { return }
+        recorder?.recordModeChange(t: Date(), mode: mode, targetSpm: musicalTargetSpm)
+        log("mode: \(mode.displayName)")
+        direct { $0.setMode(mode, now: Date()) }
+    }
+
+    private func paceTargetChanged() {
+        defaults.set(paceTargetSpm, forKey: "paceTargetSpm")
+        guard isActive else { return }
+        if mode == .paceMe { recorder?.recordUserTargetChange(t: Date(), targetSpm: paceTargetSpm) }
+        direct { $0.setPaceTarget(paceTargetSpm, now: Date()) }
+    }
+
+    private func musicSourceChanged() {
+        defaults.set(musicSource.rawValue, forKey: "musicSource")
+        trackPool = []
+        notice = nil
+    }
+
+    /// Load the tracks of the selected source. False (with a notice) if a
+    /// run cannot start with it.
+    @discardableResult
+    func loadTrackPool() async -> Bool {
+        do {
+            let provider = activeMusicProvider
+            let tracks: [PacerTrack]
+            switch musicSource {
+            case .demo, .local:
+                tracks = try await provider.playlists().first?.tracks ?? []
+            case .appleMusic:
+                guard let applePlaylistID else {
+                    notice = RunNotice(text: "Choose an Apple Music playlist first.", action: .chooseMusic)
+                    return false
+                }
+                tracks = try await provider.tracks(inPlaylist: applePlaylistID)
+            }
+            var seen = Set<String>()
+            trackPool = tracks.filter { seen.insert($0.id).inserted }
         } catch {
-            lastError = error.localizedDescription
-            log("could not load playlists: \(error.localizedDescription)")
-            if musicSource == .demo {
-                trackPool = DemoMusicProvider.demoTracks
-            }
+            notice = notice(for: error)
+            log("could not load music: \(error.localizedDescription)")
+            return false
         }
-        refreshQueue()
+        guard !trackPool.isEmpty else {
+            notice = RunNotice(
+                text: musicSource == .local ? "Add some songs to My Music first." : "That playlist is empty.",
+                action: .chooseMusic
+            )
+            return false
+        }
+        return true
     }
 
-    private func updateSyncState() {
-        guard runState == .running else {
-            syncState = .stopped
-            return
+    private func notice(for error: Error) -> RunNotice {
+        let denied = switch error {
+        case let e as CadenceProviderError: if case .permissionDenied = e { true } else { false }
+        case let e as MusicProviderError: e.needsSettings
+        default: false
         }
-        guard let target = musicalTargetSpm else {
-            syncState = .waiting
-            return
-        }
-        if musicSource == .demo {
-            guard let current = tempoStatus.currentBpm, isMusicPlaying else {
-                syncState = .waiting
-                return
-            }
-            // Compare against the perceived tempo (multiplier-aware).
-            let match = BpmMatcher.match(cadenceSpm: Double(target), trackBpm: currentTrack?.bpm)
-            let perceivedNow = current * (match?.multiplier ?? 1)
-            let gap = perceivedNow - Double(target)
-            if abs(gap) <= 2 {
-                syncState = .matching
-            } else {
-                syncState = gap < 0 ? .catchingUp : .slowingDown
-            }
-        } else {
-            syncState = isMusicPlaying ? .selecting : .waiting
-        }
-    }
-
-    // MARK: - Mode / target changes
-
-    private func handleModeChange() {
-        recorder?.recordUserTargetChange(
-            t: Date(),
-            targetSpm: mode == .paceMe ? paceTargetSpm : (engineTargetSpm ?? paceTargetSpm)
-        )
-        log("mode → \(mode.displayName)")
-        guard runState == .running else {
-            refreshQueue()
-            return
-        }
-        if mode == .paceMe {
-            Task { await retargetMusic(to: paceTargetSpm, reason: "switched to Pace Me") }
-        } else if let target = engineTargetSpm {
-            Task { await retargetMusic(to: target, reason: "switched to Follow Me") }
-        }
-    }
-
-    private func handlePaceTargetChange(oldValue: Int) {
-        guard mode == .paceMe, paceTargetSpm != oldValue else { return }
-        recorder?.recordUserTargetChange(t: Date(), targetSpm: paceTargetSpm)
-        guard runState == .running else {
-            refreshQueue()
-            return
-        }
-        Task { await retargetMusic(to: paceTargetSpm, reason: "user set \(paceTargetSpm) SPM") }
+        return RunNotice(text: error.localizedDescription, action: denied ? .openSettings : nil)
     }
 
     // MARK: - Persistence
 
+    private var playlistName: String {
+        musicSource == .appleMusic ? (applePlaylistName ?? musicSource.rawValue) : musicSource.rawValue
+    }
+
+    /// Mid-run copy, so a crash or a dead battery does not lose the run.
+    private func checkpoint(now: Date) {
+        guard let recorder else { return }
+        try? LocalSessionStore.save(
+            LocalRunRecord(id: recordID, summary: recorder.summary(endedAt: now), playlistName: playlistName)
+        )
+        _ = writeLog()
+    }
+
+    private func writeLog() -> URL? {
+        guard let runLog else { return nil }
+        return try? LocalSessionStore.saveLog(runLog.csv, id: recordID)
+    }
+
     private func persist(summary: SessionRecorder.Summary) async {
-        let playlistName = musicSource == .demo ? "Pacer Demo Mix" : "Apple Music"
-        if SupabaseService.shared.isSignedIn {
-            do {
-                _ = try await SupabaseService.shared.saveSession(summary, playlistName: playlistName)
-                log("run saved to Supabase")
-                return
-            } catch {
-                lastError = "Cloud save failed — kept locally. (\(error.localizedDescription))"
-                log("cloud save failed: \(error.localizedDescription)")
-            }
-        }
         do {
-            try LocalSessionStore.save(LocalRunRecord(summary: summary, playlistName: playlistName))
-            log("run saved locally")
+            try LocalSessionStore.save(LocalRunRecord(id: recordID, summary: summary, playlistName: playlistName))
         } catch {
-            lastError = "Could not save run: \(error.localizedDescription)"
+            notice = RunNotice(text: "Could not save this run: \(error.localizedDescription)")
+        }
+        guard SupabaseService.shared.isSignedIn else { return }
+        do {
+            _ = try await SupabaseService.shared.saveSession(summary, playlistName: playlistName)
+            LocalSessionStore.delete(id: recordID) // the cloud copy is now the one in History
+        } catch {
+            notice = RunNotice(text: "Cloud save failed, so the run is kept on this iPhone.")
+            log("cloud save failed: \(error.localizedDescription)")
         }
     }
 
     // MARK: - Helpers
 
-    private func makeProvider() -> any CadenceProviding {
-        switch providerKind {
-        case .coreMotion: return CoreMotionCadenceProvider()
-        case .simulator: return simulatorProvider
-        case .tap: return tapProvider
-        }
-    }
-
-    private func cadenceSource(for kind: CadenceProviderKind) -> CadenceSource {
-        switch kind {
-        case .coreMotion: .coreMotion
-        case .simulator: .simulator
-        case .tap: .tap
-        }
-    }
-
     private func startBeatClock() {
-        stopBeatClock()
-        scheduleNextBeat()
-    }
-
-    private func scheduleNextBeat() {
-        let bpm = tempoStatus.currentBpm ?? Double(musicalTargetSpm ?? 160)
-        let interval = 60.0 / max(40, bpm)
-        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.runState == .running else { return }
-                if self.isMusicPlaying {
-                    self.beatPulse &+= 1
-                }
-                self.scheduleNextBeat()
+        beatTimer?.invalidate()
+        let spm = audibleSpm ?? Double(musicalTargetSpm ?? 160)
+        let timer = Timer(timeInterval: 60 / max(40, spm), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isActive else { return }
+                if self.isMusicPlaying { self.beatPulse &+= 1 }
+                self.startBeatClock()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         beatTimer = timer
     }
 
-    private func stopBeatClock() {
-        beatTimer?.invalidate()
-        beatTimer = nil
-    }
-
     private func log(_ text: String) {
-        diagnostics.append(DiagnosticsEvent(at: Date(), text: text))
-        if diagnostics.count > 200 {
-            diagnostics.removeFirst(diagnostics.count - 200)
-        }
+        let now = Date()
+        diagnostics.append(DiagnosticsEvent(at: now, text: text))
+        if diagnostics.count > 200 { diagnostics.removeFirst() }
+        runLog?.append(
+            .init(targetSpm: musicalTargetSpm, musicSpm: audibleSpm, state: engineState.rawValue, event: text), at: now
+        )
     }
 }

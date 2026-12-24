@@ -8,6 +8,8 @@ final class ManualTapCadenceProvider: CadenceProviding, @unchecked Sendable {
     let id: CadenceSource = .tap
     let label = "Manual Tap"
 
+    var onFailure: ((CadenceProviderError) -> Void)?
+
     private let lock = NSLock()
     private var calculator = TapCadenceCalculator()
     private var timer: Timer?

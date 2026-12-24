@@ -1,34 +1,41 @@
 import Foundation
 import PacerKit
 
-/// Abstraction over music sources (Demo, Apple Music, later Spotify).
+/// Abstraction over music sources (demo beats, the runner's own files,
+/// Apple Music, later Spotify).
 ///
-/// Provider-specific restrictions (DRM, missing tempo metadata,
-/// subscription-only playback) stay inside a provider implementation and
-/// never leak into the cadence engine or sequencer. Capabilities are
-/// declared explicitly so the UI can adapt honestly to what each provider
-/// is allowed to do.
+/// Provider-specific restrictions stay inside a provider implementation and
+/// never leak into the cadence engine or MusicDirector. What a source is
+/// allowed to do is declared explicitly so the UI can be honest about it.
 struct MusicProviderCapabilities: Sendable {
-    /// Can we retrieve BPM/tempo metadata from the provider?
-    let bpmMetadata: Bool
-    /// Can we start/stop/skip playback through an official API?
-    let playbackControl: Bool
-    /// Can we legally change the playback tempo of the audio?
-    let tempoShift: Bool
-    /// Honest notes about what limits apply (surfaced in diagnostics/docs).
+    /// How far the tempo may be changed; `.fixed` when it may not.
+    let limits: TempoLimits
+    /// Honest notes about what limits apply (shown in Settings).
     let limitations: [String]
 }
 
-struct PacerPlaybackState: Sendable {
-    var isPlaying: Bool
-    var track: PacerTrack?
-    var position: TimeInterval
+/// Things a player does that Pacer did not ask for.
+enum MusicEvent {
+    case trackEnding
+    /// A streaming queue moved on by itself.
+    case advanced(PacerTrack)
+    case interrupted
+    case interruptionEnded(shouldResume: Bool)
+    case outputLost
+    /// Play/pause from the lock screen, Control Center or headphones.
+    case pausedExternally
+    case resumedExternally
+    /// The player ignored the requested tempo.
+    case tempoControlLost
+    case failed(String)
 }
 
+@MainActor
 protocol MusicProviding: AnyObject {
     var id: MusicProviderID { get }
     var label: String { get }
     var capabilities: MusicProviderCapabilities { get }
+    var onEvent: ((MusicEvent) -> Void)? { get set }
 
     /// Request whatever authorization the provider needs. Throws on denial.
     func authorize() async throws
@@ -37,25 +44,54 @@ protocol MusicProviding: AnyObject {
     func playlists() async throws -> [PacerPlaylist]
     func tracks(inPlaylist playlistID: String) async throws -> [PacerTrack]
 
-    // Playback surface — only where officially supported.
-    func play(track: PacerTrack) async throws
+    /// `upcoming` lets a streaming player continue even if iOS suspends us.
+    func play(track: PacerTrack, rate: Double, upcoming: [PacerTrack]) async throws
+    func setRate(_ rate: Double, ramp: TimeInterval) async
+    func upcomingChanged(_ upcoming: [PacerTrack]) async
+    func setDucked(_ ducked: Bool)
     func pause() async
     func resume() async throws
-    func skipToNext() async throws
     func stopPlayback() async
-    var playbackState: PacerPlaybackState { get }
+    /// Called once a second while a run is active.
+    func poll()
+    /// Tempo multiplier sounding right now.
+    var audibleRate: Double { get }
 }
 
 enum MusicProviderError: LocalizedError {
     case notAuthorized(String)
-    case unsupported(String)
+    case unavailable(String)
     case notFound(String)
 
     var errorDescription: String? {
         switch self {
-        case .notAuthorized(let why): why
-        case .unsupported(let why): why
-        case .notFound(let why): why
+        case .notAuthorized(let why), .unavailable(let why), .notFound(let why): why
+        }
+    }
+
+    var needsSettings: Bool {
+        if case .notAuthorized = self { return true }
+        return false
+    }
+}
+
+/// BPM values the runner entered or confirmed, keyed by PacerTrack id. They
+/// outrank every other source.
+@MainActor
+final class BpmStore {
+    static let shared = BpmStore()
+    private let key = "bpmOverrides"
+    private var values: [String: Double]
+
+    private init() {
+        values = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+    }
+
+    subscript(id: String) -> Double? {
+        get { values[id] }
+        set {
+            values[id] = newValue
+            UserDefaults.standard.set(values, forKey: key)
         }
     }
 }
