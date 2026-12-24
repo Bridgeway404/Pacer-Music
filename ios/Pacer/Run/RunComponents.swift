@@ -38,12 +38,14 @@ struct CadenceDial: View {
             BeatPulseRing(pulse: pulse, isActive: isRunning)
             VStack(spacing: 2) {
                 Text(spm.map { String(Int($0.rounded())) } ?? "—")
-                    .font(.system(size: 88, weight: .black, design: .rounded))
+                    .pacerFont(88, .black)
                     .monospacedDigit()
                     .foregroundStyle(Theme.textPrimary)
                     .contentTransition(.numericText())
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(1)
                 Text("SPM")
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .pacerFont(15, .bold)
                     .tracking(4)
                     .foregroundStyle(Theme.textTertiary)
             }
@@ -72,7 +74,7 @@ struct SyncStatePill: View {
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 8, height: 8)
             Text(state.rawValue)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .pacerFont(13, .semibold)
                 .foregroundStyle(Theme.textSecondary)
         }
         .padding(.horizontal, 12)
@@ -92,9 +94,11 @@ struct ModeSwitcher: View {
                     withAnimation(.snappy) { mode = candidate }
                 } label: {
                     Text(candidate.displayName)
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        .pacerFont(15, .bold)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        // Without this only the letters of the unselected
+                        // mode can be tapped, not the area around them.
+                        .contentShape(Capsule())
                         .background(
                             mode == candidate ? Theme.surfaceRaised : .clear,
                             in: Capsule()
@@ -119,7 +123,7 @@ struct TargetAdjuster: View {
         VStack(spacing: 10) {
             HStack {
                 Text("TARGET")
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .pacerFont(11, .bold)
                     .tracking(2)
                     .foregroundStyle(Theme.textTertiary)
                 Spacer()
@@ -128,12 +132,12 @@ struct TargetAdjuster: View {
                         targetSpm = max(120, targetSpm - 1)
                     } label: {
                         Image(systemName: "minus.circle.fill")
-                            .font(.system(size: 36))
+                            .pacerFont(36, design: .default)
                             .foregroundStyle(Theme.textPrimary, Theme.surfaceRaised)
                             .accessibilityLabel("Decrease target")
                     }
                     Text("\(targetSpm)")
-                        .font(.system(size: 32, weight: .heavy, design: .rounded))
+                        .pacerFont(32, .heavy)
                         .monospacedDigit()
                         .foregroundStyle(Theme.accent)
                         .frame(minWidth: 66)
@@ -142,7 +146,7 @@ struct TargetAdjuster: View {
                         targetSpm = min(200, targetSpm + 1)
                     } label: {
                         Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 36))
+                            .pacerFont(36, design: .default)
                             .foregroundStyle(Theme.textPrimary, Theme.surfaceRaised)
                             .accessibilityLabel("Increase target")
                     }
@@ -155,10 +159,10 @@ struct TargetAdjuster: View {
                             withAnimation(.snappy) { targetSpm = preset }
                         } label: {
                             Text("\(preset)")
-                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .pacerFont(15, .bold)
                                 .monospacedDigit()
                                 .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
+                                .frame(minHeight: 44)
                                 .background(
                                     targetSpm == preset ? Theme.accent : Theme.surfaceRaised,
                                     in: Capsule()
@@ -186,11 +190,11 @@ struct NowPlayingCard: View {
             ArtworkView(track: track, size: 54)
             VStack(alignment: .leading, spacing: 3) {
                 Text(track?.name ?? "Nothing playing")
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .pacerFont(16, .bold)
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
                 Text(track?.artist ?? "")
-                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .pacerFont(13, .medium)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }
@@ -198,23 +202,23 @@ struct NowPlayingCard: View {
             if let current = audibleSpm, isPlaying {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("\(Int(current.rounded()))")
-                        .font(.system(size: 22, weight: .heavy, design: .rounded))
+                        .pacerFont(22, .heavy)
                         .monospacedDigit()
                         .foregroundStyle(Theme.accentAlt)
                         .contentTransition(.numericText())
                     Text("SPM NOW")
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .pacerFont(9, .bold)
                         .tracking(1)
                         .foregroundStyle(Theme.textTertiary)
                 }
             } else if let bpm = track?.bpm {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("\(Int(bpm.rounded()))")
-                        .font(.system(size: 22, weight: .heavy, design: .rounded))
+                        .pacerFont(22, .heavy)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textSecondary)
                     Text("BPM")
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .pacerFont(9, .bold)
                         .tracking(1)
                         .foregroundStyle(Theme.textTertiary)
                 }
@@ -254,7 +258,7 @@ struct ArtworkView: View {
                     )
                 )
             Image(systemName: "waveform")
-                .font(.system(size: size * 0.4, weight: .bold))
+                .pacerFont(size * 0.4, .bold, design: .default)
                 .foregroundStyle(.white.opacity(0.85))
         }
     }
@@ -267,12 +271,12 @@ struct UpNextList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("UP NEXT")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .pacerFont(11, .bold)
                 .tracking(2)
                 .foregroundStyle(Theme.textTertiary)
             if queue.isEmpty {
                 Text("Queue builds once cadence locks in")
-                    .font(.system(size: 13, design: .rounded))
+                    .pacerFont(13)
                     .foregroundStyle(Theme.textTertiary)
             }
             ForEach(queue) { ranked in
@@ -280,23 +284,23 @@ struct UpNextList: View {
                     ArtworkView(track: ranked.track, size: 36)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(ranked.track.name)
-                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .pacerFont(14, .semibold)
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
                         Text(ranked.track.artist)
-                            .font(.system(size: 12, design: .rounded))
+                            .pacerFont(12)
                             .foregroundStyle(Theme.textTertiary)
                             .lineLimit(1)
                     }
                     Spacer()
                     if let match = ranked.match {
                         Text(matchLabel(match))
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .pacerFont(12, .bold)
                             .monospacedDigit()
                             .foregroundStyle(match.isGoodMatch ? Theme.accent : Theme.textTertiary)
                     } else {
                         Text("? BPM")
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .pacerFont(12, .bold)
                             .foregroundStyle(Theme.textTertiary)
                     }
                 }
@@ -321,7 +325,7 @@ struct DiagnosticsPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("DIAGNOSTICS")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .pacerFont(11, .bold)
                 .tracking(2)
                 .foregroundStyle(Theme.warn)
 
@@ -334,10 +338,14 @@ struct DiagnosticsPanel: View {
                 diagRow("musical target", coordinator.musicalTargetSpm.map { "\($0) BPM" } ?? "—")
                 diagRow("track BPM", trackBpmLabel)
                 diagRow("multiplier", coordinator.plan.map { String(format: "%.1fx", $0.multiplier) } ?? "—")
-                diagRow("rate", String(format: "%.2fx", coordinator.audibleRate))
+                diagRow("rate asked", coordinator.plan.map { String(format: "%.3f", $0.rate) } ?? "—")
+                diagRow("rate reported", String(format: "%.3f", coordinator.audibleRate))
+                diagRow("rate measured", coordinator.measuredRate.map { String(format: "%.3f", $0) } ?? "—")
+                diagRow("last delay", coordinator.lastLatency.map { String(format: "%.1f s", $0) } ?? "—")
+                diagRow("suspended", String(format: "%.0f s", coordinator.suspendedTime))
                 diagRow("audible", coordinator.audibleSpm.map { String(format: "%.1f SPM", $0) } ?? "—")
             }
-            .font(.system(size: 12, weight: .medium, design: .monospaced))
+            .pacerFont(12, .medium, design: .monospaced)
             .foregroundStyle(Theme.textSecondary)
 
             simulatorControls
@@ -346,7 +354,7 @@ struct DiagnosticsPanel: View {
 
             ForEach(coordinator.diagnostics.suffix(6).reversed()) { event in
                 Text("\(event.at.formatted(date: .omitted, time: .standard))  \(event.text)")
-                    .font(.system(size: 10, design: .monospaced))
+                    .pacerFont(10, design: .monospaced)
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(2)
             }
@@ -373,7 +381,7 @@ struct DiagnosticsPanel: View {
         if coordinator.providerKind == .simulator {
             VStack(alignment: .leading, spacing: 6) {
                 Text("SIMULATED RUNNER")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .pacerFont(10, .bold)
                     .tracking(1)
                     .foregroundStyle(Theme.textTertiary)
                 HStack(spacing: 8) {
@@ -382,7 +390,7 @@ struct DiagnosticsPanel: View {
                             coordinator.simulatorProvider.targetSpm = Double(spm)
                         } label: {
                             Text(spm == 0 ? "Stop" : "\(spm)")
-                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .pacerFont(12, .bold)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(Theme.surfaceRaised, in: Capsule())

@@ -10,32 +10,29 @@ final class RunJourneyUITests: XCTestCase {
         add(a)
     }
 
-    /// Apple's own checks for clipped text, contrast, tap size and labels.
-    /// Findings are printed rather than failed: contrast is judged on
-    /// animated screens, where single frames give false alarms.
+    /// Apple's own checks for contrast, clipped text, tap size, labels and
+    /// text scaling. Every finding fails the test.
     @MainActor
-    private func audit(_ app: XCUIApplication, _ screen: String) {
-        do {
-            try app.performAccessibilityAudit { issue in
-                print("PROBE audit \(screen): \(issue.compactDescription) — \(issue.element?.label ?? "unknown element")")
-                return true
-            }
-            print("PROBE audit \(screen): finished")
-        } catch {
-            print("PROBE audit \(screen): could not run, \(error.localizedDescription)")
+    private func audit(_ app: XCUIApplication, _ screen: String) throws {
+        var findings = 0
+        try app.performAccessibilityAudit { issue in
+            findings += 1
+            print("PROBE audit \(screen): \(issue.compactDescription) — \(issue.element?.debugDescription.prefix(160) ?? "unknown element")")
+            return false
         }
+        print("PROBE audit \(screen): finished with \(findings) findings")
     }
 
     @MainActor
-    func testAccessibilityAudit() {
+    func testAccessibilityAudit() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-hasOnboarded", "YES", "-cadenceSource", "Simulator", "-musicSource", "Pacer Beats", "-runMode", "follow_me"]
         app.launch()
         XCTAssertTrue(app.buttons["Start Run"].waitForExistence(timeout: 10))
-        audit(app, "ready")
+        try audit(app, "ready")
         app.buttons["Start Run"].tap()
         XCTAssertTrue(app.staticTexts["On your beat"].waitForExistence(timeout: 25))
-        audit(app, "running")
+        try audit(app, "running")
     }
 
     @MainActor
@@ -82,6 +79,13 @@ final class RunJourneyUITests: XCTestCase {
         app.tabBars.buttons["History"].tap()
         XCTAssertTrue(app.staticTexts["avg spm"].firstMatch.waitForExistence(timeout: 5))
         shot(app, "08-history")
+
+        // The log of that run can be found and shared afterwards.
+        app.tabBars.buttons["Settings"].tap()
+        app.swipeUp()
+        app.buttons["Saved logs"].tap()
+        XCTAssertTrue(app.buttons["Share all"].waitForExistence(timeout: 5))
+        shot(app, "09-logs")
     }
 
     @MainActor

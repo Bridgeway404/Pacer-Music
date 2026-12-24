@@ -170,4 +170,15 @@ struct PedometerCadenceTests {
         #expect(p.spm(cumulativeSteps: 107, start: at(0), end: at(62.5), stepsPerSecond: nil) == 168)
         #expect(p.spm(cumulativeSteps: 108, start: at(0), end: at(62.7), stepsPerSecond: nil) == nil)
     }
+
+    @Test("Silence while nobody was listening is not a stop")
+    func pausedRunOrSuspendedApp() {
+        let engine = CadenceEngine()
+        for i in 0...10 { engine.addSample(CadenceSample(capturedAt: at(Double(i) * 3), spm: 160, source: .coreMotion)) }
+        #expect(engine.currentState == .locked)
+        engine.ignoreSilence(until: at(90))
+        #expect(engine.tick(now: at(91)).decision == nil)
+        #expect(engine.addSample(CadenceSample(capturedAt: at(93), spm: 161, source: .coreMotion)).state == .locked)
+        #expect(engine.tick(now: at(120)).decision?.kind == .stop, "real silence afterwards still counts")
+    }
 }

@@ -16,7 +16,7 @@ struct HistoryView: View {
                 List {
                     if let loadError {
                         Text(loadError)
-                            .font(.system(size: 13, design: .rounded))
+                            .pacerFont(13)
                             .foregroundStyle(Theme.warn)
                             .listRowBackground(Theme.surface)
                     }
@@ -81,11 +81,11 @@ struct HistoryView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(startedAt.formatted(date: .abbreviated, time: .shortened))
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .pacerFont(15, .bold)
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
                 Text(RunMode(rawValue: mode)?.displayName ?? mode)
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .pacerFont(11, .bold)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Theme.surfaceRaised, in: Capsule())
@@ -103,7 +103,7 @@ struct HistoryView: View {
             }
             if let playlist {
                 Text(playlist)
-                    .font(.system(size: 12, design: .rounded))
+                    .pacerFont(12)
                     .foregroundStyle(Theme.textTertiary)
             }
         }
@@ -113,11 +113,11 @@ struct HistoryView: View {
     private func metric(_ value: String, _ label: String) -> some View {
         HStack(spacing: 4) {
             Text(value)
-                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .pacerFont(13, .bold)
                 .monospacedDigit()
                 .foregroundStyle(Theme.textSecondary)
             Text(label)
-                .font(.system(size: 11, design: .rounded))
+                .pacerFont(11)
                 .foregroundStyle(Theme.textTertiary)
         }
     }

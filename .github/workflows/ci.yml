@@ -23,10 +23,16 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Generate Xcode project
-        run: xcodegen generate --spec ios/project.yml --project ios
+      - name: Generate Xcode project with the script users run
+        run: |
+          ./ios/setup.sh --no-open
+          # A second run must keep the signing team chosen in Xcode.
+          perl -0pi -e 's/buildSettings = \{/buildSettings = {\n DEVELOPMENT_TEAM = ABCDE12345;/' ios/Pacer.xcodeproj/project.pbxproj
+          ./ios/setup.sh --no-open
+          cat ios/Local.xcconfig
+          grep -q "DEVELOPMENT_TEAM = ABCDE12345" ios/Local.xcconfig
+          rm ios/Local.xcconfig
+          ./ios/setup.sh --no-open
       - name: Build for iOS Simulator
         run: |
           set +e
@@ -44,6 +50,23 @@ jobs:
           fi
           tail -n 15 build.log
           exit $status
+      - name: Build for a real iPhone (arm64, Release, unsigned)
+        run: |
+          set +e
+          xcodebuild build \
+            -project ios/Pacer.xcodeproj \
+            -scheme Pacer \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath device-build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            > device.log 2>&1
+          status=$?
+          grep -E "error:|BUILD (FAILED|SUCCEEDED)" device.log | sort -u | head -40
+          APP=device-build/Build/Products/Release-iphoneos/Pacer.app
+          lipo -info "$APP/Pacer" && plutil -p "$APP/Info.plist" | grep -E "CFBundleIdentifier|MinimumOS|Background|audio|location|UsageDescription"
+          exit $status
       - name: Run PacerKit tests (macOS)
         run: swift test --package-path ios/PacerKit
 
@@ -55,10 +78,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: Install XcodeGen
-        run: brew install xcodegen
       - name: Generate Xcode project
-        run: xcodegen generate --spec ios/project.yml --project ios
+        run: ./ios/setup.sh --no-open
       - name: Test
         run: |
           set +e

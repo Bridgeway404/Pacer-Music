@@ -54,8 +54,10 @@ protocol MusicProviding: AnyObject {
     func stopPlayback() async
     /// Called once a second while a run is active.
     func poll()
-    /// Tempo multiplier sounding right now.
+    /// Tempo multiplier the player reports right now.
     var audibleRate: Double { get }
+    /// Seconds into the current song; nil when nothing is loaded.
+    var position: TimeInterval? { get }
 }
 
 enum MusicProviderError: LocalizedError {

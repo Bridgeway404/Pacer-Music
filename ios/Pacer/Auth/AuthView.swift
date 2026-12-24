@@ -38,13 +38,13 @@ struct AuthView: View {
     private var signedInBody: some View {
         VStack(spacing: 14) {
             Image(systemName: "person.crop.circle.badge.checkmark")
-                .font(.system(size: 54))
+                .pacerFont(54, design: .default)
                 .foregroundStyle(Theme.accent)
             Text(supabase.userEmail ?? "Signed in")
-                .font(.system(size: 17, weight: .bold, design: .rounded))
+                .pacerFont(17, .bold)
                 .foregroundStyle(Theme.textPrimary)
             Text("Runs now sync to your Pacer account.")
-                .font(.system(size: 14, design: .rounded))
+                .pacerFont(14)
                 .foregroundStyle(Theme.textSecondary)
             Button {
                 Task {
@@ -52,7 +52,7 @@ struct AuthView: View {
                 }
             } label: {
                 Text("Sign Out")
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .pacerFont(16, .bold)
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
                     .background(Theme.surfaceRaised, in: Capsule())
@@ -67,11 +67,11 @@ struct AuthView: View {
     private var formBody: some View {
         VStack(spacing: 12) {
             Text(isSignUp ? "Create your account" : "Welcome back")
-                .font(.system(size: 26, weight: .black, design: .rounded))
+                .pacerFont(26, .black)
                 .foregroundStyle(Theme.textPrimary)
                 .padding(.top, 24)
             Text("Optional — Pacer works without an account. Sign in to keep run history in the cloud.")
-                .font(.system(size: 13, design: .rounded))
+                .pacerFont(13)
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 
@@ -83,7 +83,7 @@ struct AuthView: View {
 
             if let message {
                 Text(message)
-                    .font(.system(size: 13, design: .rounded))
+                    .pacerFont(13)
                     .foregroundStyle(Theme.warn)
                     .multilineTextAlignment(.center)
             }
@@ -98,7 +98,7 @@ struct AuthView: View {
                         Text(isSignUp ? "Sign Up" : "Sign In")
                     }
                 }
-                .font(.system(size: 17, weight: .heavy, design: .rounded))
+                .pacerFont(17, .heavy)
                 .frame(maxWidth: .infinity)
                 .frame(height: 56)
                 .background(Theme.accent, in: Capsule())
@@ -112,7 +112,7 @@ struct AuthView: View {
                 message = nil
             } label: {
                 Text(isSignUp ? "Have an account? Sign in" : "New here? Create an account")
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .pacerFont(14, .semibold)
                     .foregroundStyle(Theme.accentAlt)
             }
             .buttonStyle(.plain)

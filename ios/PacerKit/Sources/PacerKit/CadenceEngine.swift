@@ -240,6 +240,14 @@ public final class CadenceEngine {
         return snapshot(at: now, decision: nil)
     }
 
+    /// No one was listening for a while (run paused, app suspended by iOS).
+    /// That silence says nothing about the runner, so it must not become a stop.
+    public func ignoreSilence(until now: Date) {
+        if lastSampleAt != nil { lastSampleAt = now }
+        zeroSince = nil
+        clearPending()
+    }
+
     /// Silence tolerated before declaring a stop, given the sensor's own rate.
     public var stopTimeout: TimeInterval {
         min(config.maxStopTimeout, max(config.minStopTimeout, typicalInterval * 3))

@@ -7,6 +7,7 @@ import PacerKit
 struct SessionSummaryView: View {
     let summary: SessionRecorder.Summary
     var logURL: URL?
+    var suspendedTime: TimeInterval = 0
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -19,6 +20,14 @@ struct SessionSummaryView: View {
                             .font(.title3.bold())
                             .foregroundStyle(Theme.textPrimary)
                             .multilineTextAlignment(.center)
+                        if suspendedTime > 0 {
+                            Label(
+                                "iOS put Pacer to sleep for \(formatDuration(suspendedTime)). Turn on the locked-screen helper in Settings to prevent it.",
+                                systemImage: "moon.zzz.fill"
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(Theme.warn)
+                        }
                         statGrid
                         cadenceChart
                         if !summary.targetChanges.isEmpty {
@@ -70,11 +79,11 @@ struct SessionSummaryView: View {
     private func statTile(_ value: String, _ label: String) -> some View {
         VStack(spacing: 4) {
             Text(value)
-                .font(.system(size: 30, weight: .heavy, design: .rounded))
+                .pacerFont(30, .heavy)
                 .monospacedDigit()
                 .foregroundStyle(Theme.textPrimary)
             Text(label)
-                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .pacerFont(10, .bold)
                 .tracking(1.5)
                 .foregroundStyle(Theme.textTertiary)
         }
@@ -86,7 +95,7 @@ struct SessionSummaryView: View {
     private var cadenceChart: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("CADENCE")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .pacerFont(11, .bold)
                 .tracking(2)
                 .foregroundStyle(Theme.textTertiary)
             Chart {
@@ -122,21 +131,21 @@ struct SessionSummaryView: View {
     private var targetChangeList: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("MUSIC TARGET CHANGES")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .pacerFont(11, .bold)
                 .tracking(2)
                 .foregroundStyle(Theme.textTertiary)
             ForEach(Array(summary.targetChanges.enumerated()), id: \.offset) { _, change in
                 HStack {
                     Text(change.t.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 12, design: .monospaced))
+                        .pacerFont(12, design: .monospaced)
                         .foregroundStyle(Theme.textTertiary)
                     Text("\(change.targetSpm) BPM")
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .pacerFont(14, .bold)
                         .monospacedDigit()
                         .foregroundStyle(Theme.accentAlt)
                     Spacer()
                     Text(change.reason)
-                        .font(.system(size: 11, design: .rounded))
+                        .pacerFont(11)
                         .foregroundStyle(Theme.textTertiary)
                         .lineLimit(1)
                 }
@@ -148,22 +157,22 @@ struct SessionSummaryView: View {
     private var songList: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("SONGS PLAYED")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .pacerFont(11, .bold)
                 .tracking(2)
                 .foregroundStyle(Theme.textTertiary)
             ForEach(Array(summary.songsPlayed.enumerated()), id: \.offset) { _, song in
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(song.name)
-                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .pacerFont(14, .semibold)
                             .foregroundStyle(Theme.textPrimary)
                         Text(song.artist)
-                            .font(.system(size: 12, design: .rounded))
+                            .pacerFont(12)
                             .foregroundStyle(Theme.textTertiary)
                     }
                     Spacer()
                     Text(song.startedAt.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 12, design: .monospaced))
+                        .pacerFont(12, design: .monospaced)
                         .foregroundStyle(Theme.textTertiary)
                 }
             }

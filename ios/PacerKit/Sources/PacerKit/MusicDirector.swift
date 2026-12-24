@@ -163,6 +163,8 @@ public struct MusicDirector: Sendable {
         pausedByUser = false
         pausedByStop = false
         isInterrupted = false
+        // Pressing play outranks the "standing still" timeout: start it anew.
+        if stoppedAt != nil { stoppedAt = now }
         guard !isPlaying else { return [] }
         guard currentTrack != nil else { return playNext(now: now, reason: "play pressed") }
         isPlaying = true

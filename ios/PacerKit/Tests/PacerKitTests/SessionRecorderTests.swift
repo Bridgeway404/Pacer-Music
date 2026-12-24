@@ -120,11 +120,18 @@ struct RunLogTests {
     @Test("writes one escaped CSV line per row")
     func csv() {
         var log = RunLog(startedAt: at(0))
-        log.append(.init(raw: 160.04, smoothed: 159, targetSpm: 160, musicSpm: 158.5, state: "locked"), at: at(2.5))
+        log.append(.init(
+            kind: "reading", raw: 160.04, smoothed: 159, targetSpm: 160, musicSpm: 158.5, song: "Go, now",
+            songBpm: 80, requestedRate: 1, reportedRate: 1, measuredRate: 0.9876, latency: 11.24,
+            state: "locked", app: "background"
+        ), at: at(2.5))
         log.append(.init(event: "playing \"A, B\"\nlive"), at: at(3))
         let lines = log.csv.split(separator: "\n").map(String.init)
         #expect(lines == [
-            RunLog.header, "2.5,160.0,159.0,160,158.5,locked,", "3.0,,,,,,\"playing \"\"A, B\"\" live\"",
+            RunLog.header,
+            "2.5,reading,160.0,159.0,160,158.5,\"Go, now\",80.0,1.000,1.000,0.988,11.2,locked,background,",
+            "3.0,event,,,,,,,,,,,,,\"playing \"\"A, B\"\" live\"",
         ])
+        #expect(RunLog.header.split(separator: ",").count == 15)
     }
 }

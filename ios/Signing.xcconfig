@@ -1,0 +1,4 @@
+// Personal signing settings live in Local.xcconfig, which is not committed.
+// setup.sh writes it after you pick a team in Xcode.
+PACER_BUNDLE_ID = com.bridgeway404.pacer
+#include? "Local.xcconfig"

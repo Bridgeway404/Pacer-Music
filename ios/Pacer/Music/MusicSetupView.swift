@@ -26,7 +26,7 @@ struct MusicSetupView: View {
                     }
                     .pickerStyle(.segmented)
                     .listRowInsets(EdgeInsets())
-                    .disabled(coordinator.isActive)
+                    .disabled(coordinator.isActive || coordinator.tempoCheck.isRunning)
                 } footer: {
                     if coordinator.isActive { Text("End this run to change the music source.") }
                 }
@@ -54,7 +54,7 @@ struct MusicSetupView: View {
                     .ignoresSafeArea()
             }
             .sheet(item: $editing) { track in
-                BpmEditor(track: track) { bpm in
+                BpmEditor(track: track, canPlay: !coordinator.isActive) { bpm in
                     coordinator.setBpm(bpm, for: track)
                     tracks = tracks.map { $0.id == track.id ? $0.with(bpm: bpm) : $0 }
                 }
@@ -141,11 +141,47 @@ struct MusicSetupView: View {
 
         if !tracks.isEmpty {
             let known = tracks.filter { $0.bpm != nil }.count
+            if !coordinator.isActive { tempoCheckSection }
             Section("\(known) of \(tracks.count) songs have a BPM") {
                 ForEach(tracks) { row($0, editable: true) }
             }
             .listRowBackground(Theme.surface)
         }
+    }
+
+    /// One minute that settles what Apple Music can do on this iPhone.
+    private var tempoCheckSection: some View {
+        let check = coordinator.tempoCheck
+        return Section {
+            Button {
+                guard let track = tracks.first(where: { $0.bpm != nil }) ?? tracks.first else { return }
+                Task { await coordinator.checkAppleTempo(with: track) }
+            } label: {
+                HStack {
+                    Text(check.isRunning ? check.stage : "Check tempo control (40 seconds)")
+                    Spacer()
+                    if check.isRunning { ProgressView() }
+                }
+            }
+            .disabled(check.isRunning)
+            ForEach(check.steps) { step in
+                HStack {
+                    Text("Asked for \(TempoCheck.percent(step.requested))")
+                    Spacer()
+                    Text(step.measured.map { "played at \(TempoCheck.percent($0))" } ?? "not measurable")
+                        .foregroundStyle(step.obeyed ? Theme.accent : Theme.warn)
+                }
+                .font(.footnote)
+                .monospacedDigit()
+            }
+            if let verdict = check.verdict { Text(verdict).font(.footnote.bold()) }
+            if let url = check.reportURL { ShareLink("Share result", item: url) }
+        } header: {
+            Text("Does the tempo really change?")
+        } footer: {
+            Text("Plays a song at normal, faster and slower speed and measures what really happens. Until it passes, Pacer plays Apple Music at normal speed and matches you by choosing songs.")
+        }
+        .listRowBackground(Theme.surface)
     }
 
     private func row(_ track: PacerTrack, editable: Bool, uncertain: Bool = false) -> some View {
@@ -200,15 +236,22 @@ struct MusicSetupView: View {
 /// Tap along with a song to set its BPM, or correct the estimate.
 struct BpmEditor: View {
     let track: PacerTrack
+    /// The song can be played here to tap along with (not during a run).
+    let canPlay: Bool
     let onSave: (Double) -> Void
+
+    @Environment(RunCoordinator.self) private var coordinator
+    @State private var isPlaying = false
+    @State private var problem: String?
 
     @Environment(\.dismiss) private var dismiss
     @State private var bpm: Double
     @State private var tapper = TapCadenceCalculator(windowTaps: 16, idleTimeout: 3)
     @State private var taps = 0
 
-    init(track: PacerTrack, onSave: @escaping (Double) -> Void) {
+    init(track: PacerTrack, canPlay: Bool, onSave: @escaping (Double) -> Void) {
         self.track = track
+        self.canPlay = canPlay
         self.onSave = onSave
         _bpm = State(initialValue: track.bpm ?? 120)
     }
@@ -216,8 +259,24 @@ struct BpmEditor: View {
     var body: some View {
         VStack(spacing: 18) {
             Text(track.name).font(.headline).lineLimit(1)
+            if canPlay {
+                Button(isPlaying ? "Stop song" : "Play song", systemImage: isPlaying ? "stop.fill" : "play.fill") {
+                    let start = !isPlaying
+                    isPlaying = start
+                    Task {
+                        do {
+                            if start { try await coordinator.preview(track) } else { await coordinator.stopPreview() }
+                        } catch {
+                            isPlaying = false
+                            problem = error.localizedDescription
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+            if let problem { Text(problem).font(.footnote).foregroundStyle(Theme.warn) }
             Text("\(Int(bpm.rounded())) BPM")
-                .font(.system(size: 48, weight: .heavy, design: .rounded))
+                .pacerFont(48, .heavy)
                 .monospacedDigit()
                 .foregroundStyle(Theme.accent)
             Button {
@@ -255,6 +314,7 @@ struct BpmEditor: View {
         .foregroundStyle(Theme.textPrimary)
         .frame(maxHeight: .infinity)
         .background(Theme.background)
+        .onDisappear { if isPlaying { Task { await coordinator.stopPreview() } } }
         .preferredColorScheme(.dark)
     }
 }

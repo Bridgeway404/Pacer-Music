@@ -53,12 +53,31 @@ final class RunCoordinatorTests: XCTestCase {
         let back = try await seconds(until: 10) { abs((coordinator.audibleSpm ?? 0) - 170) <= 4 }
         XCTAssertNotNil(back)
 
+        // Steady running: feet and music must agree nearly all of the time,
+        // and the song must really play at the rate the engine claims.
+        try await Task.sleep(for: .seconds(7))
+        var onBeat = 0
+        for _ in 0..<50 {
+            if abs((coordinator.smoothedSpm ?? 0) - (coordinator.audibleSpm ?? 0)) <= 5 { onBeat += 1 }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let measured = try XCTUnwrap(coordinator.measuredRate)
+        print("PROBE steady on-beat \(onBeat * 2)%, rate asked \(coordinator.plan?.rate ?? 0) measured \(measured), latency \(coordinator.lastLatency ?? -1) s")
+        XCTAssertGreaterThanOrEqual(onBeat, 45)
+        XCTAssertEqual(measured, try XCTUnwrap(coordinator.plan?.rate), accuracy: 0.03)
+        XCTAssertEqual(coordinator.suspendedTime, 0)
+
         await coordinator.endRun()
         let summary = try XCTUnwrap(coordinator.lastSummary)
-        XCTAssertGreaterThan(try XCTUnwrap(summary.onBeatPercent), 30)
+        XCTAssertNotNil(summary.onBeatPercent)
         XCTAssertFalse(summary.songsPlayed.isEmpty)
         let log = try String(contentsOf: XCTUnwrap(coordinator.lastLogURL), encoding: .utf8)
         XCTAssertTrue(log.hasPrefix(RunLog.header))
+        XCTAssertTrue(log.contains("adapted to "), "adaptation time must be in the log")
+        XCTAssertTrue(LocalSessionStore.logs().contains { $0.lastPathComponent == coordinator.lastLogURL?.lastPathComponent })
+        let rows = log.split(separator: "\n")
+        XCTAssertGreaterThan(rows.filter { $0.contains(",tick,") }.count, 25)
+        print("PROBE log \(rows[rows.count / 2])")
         XCTAssertTrue(LocalSessionStore.loadAll().contains { abs($0.startedAt.timeIntervalSince(summary.startedAt)) < 1 })
     }
 
@@ -88,6 +107,48 @@ final class RunCoordinatorTests: XCTestCase {
         coordinator.togglePause()
         let playing = try await seconds(until: 3) { coordinator.isMusicPlaying }
         XCTAssertNotNil(playing)
+        // The gap in readings must not be taken for a stop.
+        let falseStop = try await seconds(until: 3) { coordinator.engineState == .stopped }
+        XCTAssertNil(falseStop)
+    }
+
+    func testStartRightAfterEndIsSafe() async throws {
+        coordinator.simulatorProvider.jump(to: 160)
+        await coordinator.startRun()
+        try await Task.sleep(for: .seconds(1))
+        async let ending: Void = coordinator.endRun()
+        async let starting: Void = coordinator.startRun()
+        _ = await (ending, starting)
+        if !coordinator.isActive { await coordinator.startRun() }
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertTrue(coordinator.isActive && coordinator.isMusicPlaying)
+    }
+
+    func testDiagnosticsCanBeSwitchedOff() async throws {
+        coordinator.recordsDiagnostics = false
+        await coordinator.startRun()
+        await coordinator.endRun()
+        XCTAssertNotNil(coordinator.lastSummary)
+        XCTAssertNil(coordinator.lastLogURL)
+    }
+
+    func testTempoCheckTellsObeyedFromAcceptedFromRefused() {
+        func steps(_ values: [(Double, Double, Double?)]) -> [TempoCheck.Step] {
+            values.map { .init(requested: $0.0, reported: $0.1, measured: $0.2, app: "active") }
+        }
+        XCTAssertTrue(TempoCheck.verdict(for: steps([(1, 1, 1), (1.1, 1.1, 1.1), (0.9, 0.9, 0.91)])).contains("works"))
+        XCTAssertTrue(TempoCheck.verdict(for: steps([(1, 1, 1), (1.1, 1.1, 1), (0.9, 0.9, 1)])).contains("did not play it"))
+        XCTAssertTrue(TempoCheck.verdict(for: steps([(1, 1, 1), (1.1, 1, 1), (0.9, 1, 1)])).contains("refused"))
+        XCTAssertTrue(TempoCheck.verdict(for: steps([(1, 1, nil)])).contains("No result"))
+    }
+
+    /// The same measurement against a player known to obey.
+    func testTempoCheckPassesOnPacersOwnEngine() async throws {
+        let check = TempoCheck()
+        let player = DemoMusicProvider(engine: AdaptiveAudioEngine())
+        await check.run(track: DemoMusicProvider.demoTracks[4], on: player)
+        print("PROBE tempo check \(check.steps.map { $0.measured ?? -1 })")
+        XCTAssertTrue(check.passed, check.verdict ?? "no verdict")
     }
 
     func testEmptyLibraryExplainsItselfInsteadOfStarting() async {

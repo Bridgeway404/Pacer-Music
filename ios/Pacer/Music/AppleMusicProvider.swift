@@ -2,36 +2,46 @@ import Foundation
 import MediaPlayer
 import MusicKit
 import PacerKit
+import UIKit
 
-/// Apple Music via MusicKit.
+/// Apple Music via MusicKit (sources in docs/INTEGRATIONS.md).
 ///
-/// Permitted and used here (see docs/INTEGRATIONS.md for sources):
-///  - Authorization, library playlists, queue and playback control.
-///  - `MusicPlayer.State.playbackRate`, a public settable property. Apple
-///    withdrew it for subscription tracks in iOS 15.4 and restored it in
-///    15.5; developers have reported it being ignored on later versions. So
-///    every change is read back, and if the player does not comply Pacer
-///    says so and falls back to choosing tracks by tempo.
+///  - Library playlists, queue and playback control work as documented.
+///  - `MusicPlayer.State.playbackRate` is public and settable, and Apple said
+///    in 2022 that it applies to subscription songs. Developers report that
+///    iOS 17 ignores it in the background while still reporting the requested
+///    value, and that iOS 26.0 breaks playback when it is used. Pacer
+///    therefore leaves the rate alone until TempoCheck has measured, on this
+///    iPhone and iOS version, that it works.
+///  - Pacer never touches the audio: no time-stretch, crossfade or ducking.
+///  - Apple shares no BPM. It comes from the "BPM" field of library songs or
+///    from the runner tapping it in.
 ///
-/// Not available, and not worked around:
-///  - The audio itself. No custom time-stretch, crossfade or ducking.
-///  - BPM from the catalog. Tempo comes from the "BPM" field of songs in the
-///    runner's library, or from tapping it in once.
-///
-/// Does not play in the iOS Simulator; needs a subscription and the MusicKit
-/// app service enabled for the bundle ID.
+/// Does not play in the iOS Simulator.
 @MainActor
 final class AppleMusicProvider: MusicProviding {
     let id: MusicProviderID = .appleMusic
     let label = "Apple Music"
-    let capabilities = MusicProviderCapabilities(
-        limits: .streaming,
-        limitations: [
-            "Needs an Apple Music subscription.",
-            "Songs need a BPM before Pacer can match them. Tap it in once per song.",
-            "Tempo changes use Apple's own playback-speed control, within about ±13%.",
-        ]
-    )
+    var capabilities: MusicProviderCapabilities {
+        MusicProviderCapabilities(
+            limits: Self.tempoVerified ? .streaming : .fixed,
+            limitations: [
+                "Needs an Apple Music subscription.",
+                "Songs need a BPM before Pacer can match them. Tap it in once per song.",
+                Self.tempoVerified
+                    ? "The tempo check passed on this iPhone: Pacer adjusts speed by up to about 13%."
+                    : "Pacer picks songs near your cadence and plays them at normal speed. Run the tempo check under Music to find out whether this iPhone allows more.",
+            ]
+        )
+    }
+
+    /// Set by TempoCheck. Tied to the iOS version, because Apple has broken
+    /// and repaired this control between releases.
+    static var tempoVerified: Bool {
+        get { UserDefaults.standard.string(forKey: "appleTempoVerified") == UIDevice.current.systemVersion }
+        set { UserDefaults.standard.set(newValue ? UIDevice.current.systemVersion : nil, forKey: "appleTempoVerified") }
+    }
+
     var onEvent: ((MusicEvent) -> Void)?
 
     /// MusicKit items keyed by PacerTrack id.
@@ -45,11 +55,9 @@ final class AppleMusicProvider: MusicProviding {
     private var rateMisses = 0
     private var rateTask: Task<Void, Never>?
     private var queuedNextID: String?
-    /// What we last told the player to do, and when; polls ignore the
-    /// player's transitional states right after a command.
-    private var expectsPlaying = false
-    private var lastCommandAt = Date.distantPast
-    private var endReported = false
+    private var monitor = StreamingPlayerMonitor()
+    private var playGeneration = 0
+    var onLog: ((String) -> Void)?
 
     private var player: ApplicationMusicPlayer { .shared }
 
@@ -67,8 +75,9 @@ final class AppleMusicProvider: MusicProviding {
         if !isAuthorized { try await authorize() }
         var request = MusicLibraryRequest<Playlist>()
         request.limit = 100
-        let response = try await request.response()
-        return response.items.map { playlist in
+        var items = try await request.response().items
+        while items.hasNextBatch, let next = try await items.nextBatch() { items += next }
+        return items.map { playlist in
             let pid = playlist.id.rawValue
             libraryPlaylists[pid] = playlist
             return PacerPlaylist(
@@ -86,7 +95,9 @@ final class AppleMusicProvider: MusicProviding {
         let detailed = try await playlist.with([.tracks])
         let tagged = await loadTaggedBpm()
         var result: [PacerTrack] = []
-        for track in detailed.tracks ?? [] {
+        var tracks = detailed.tracks ?? []
+        while tracks.hasNextBatch, let next = try await tracks.nextBatch() { tracks += next }
+        for track in tracks {
             let tid = "apple:\(track.id.rawValue)"
             libraryTracks[tid] = track
             let pacerTrack = PacerTrack(
@@ -127,20 +138,33 @@ final class AppleMusicProvider: MusicProviding {
             throw MusicProviderError.notFound("\(track.name) is not in the loaded playlist.")
         }
         rateTask?.cancel()
-        noteCommand(playing: true)
+        playGeneration += 1
+        let generation = playGeneration
+        monitor.beginLoading()
+        defer {
+            if generation == playGeneration { monitor.commanded(playing: monitor.expectsPlaying, at: Date()) }
+        }
         let queue = [musicTrack] + upcoming.compactMap { libraryTracks[$0.id] }
         player.queue = ApplicationMusicPlayer.Queue(for: queue)
         queuedNextID = upcoming.first?.id
         current = track
-        endReported = false
         requestedRate = rate
         rateMisses = 0
-        // Apple: play() resets the rate to 1, so set it on both sides.
-        try await player.prepareToPlay()
-        player.state.playbackRate = Float(rate)
-        try await player.play()
-        player.state.playbackRate = Float(rate)
-        noteCommand(playing: true)
+        do {
+            try await player.prepareToPlay()
+            try await player.play()
+        } catch {
+            monitor.commanded(playing: false, at: Date())
+            throw error
+        }
+        // play() resets the rate to 1, so it can only be set afterwards.
+        push(rate: rate)
+    }
+
+    /// Leave the player's rate control alone unless there is something to
+    /// change: on some iOS versions merely using it disturbs playback.
+    private func push(rate: Double) {
+        if abs(Double(player.state.playbackRate) - rate) > 0.005 { player.state.playbackRate = Float(rate) }
     }
 
     func setRate(_ rate: Double, ramp: TimeInterval) async {
@@ -148,42 +172,56 @@ final class AppleMusicProvider: MusicProviding {
         let from = requestedRate
         requestedRate = rate
         rateMisses = 0
+        // Setting a rate can start a paused player; resume() applies it.
+        guard monitor.expectsPlaying else { return }
         let steps = max(1, Int(ramp / 0.5))
         rateTask = Task {
             for step in 1...steps {
-                guard !Task.isCancelled else { return }
-                player.state.playbackRate = Float(from + (rate - from) * Double(step) / Double(steps))
+                guard !Task.isCancelled, monitor.expectsPlaying else { return }
+                push(rate: from + (rate - from) * Double(step) / Double(steps))
                 if step < steps { try? await Task.sleep(for: .milliseconds(500)) }
             }
         }
-        lastCommandAt = Date().addingTimeInterval(ramp)
+        monitor.commanded(playing: true, at: Date(), settle: ramp + 2.5)
     }
 
     func upcomingChanged(_ upcoming: [PacerTrack]) async {
-        guard let next = upcoming.first, next.id != queuedNextID, let track = libraryTracks[next.id] else { return }
-        queuedNextID = next.id
-        try? await player.queue.insert(track, position: .afterCurrentEntry)
+        guard current != nil, let next = upcoming.first, next.id != queuedNextID,
+              let track = libraryTracks[next.id] else { return }
+        do {
+            try await player.queue.insert(track, position: .afterCurrentEntry)
+            queuedNextID = next.id
+        } catch {
+            onLog?("error: could not queue \(next.name): \(error.localizedDescription)")
+        }
     }
 
     /// MusicKit offers no volume control; the music simply keeps playing.
     func setDucked(_ ducked: Bool) {}
 
     func pause() async {
-        noteCommand(playing: false)
+        rateTask?.cancel()
+        monitor.commanded(playing: false, at: Date())
         player.pause()
     }
 
     func resume() async throws {
-        noteCommand(playing: true)
-        try await player.play()
-        player.state.playbackRate = Float(requestedRate)
-        noteCommand(playing: true)
+        monitor.beginLoading()
+        do {
+            try await player.play()
+        } catch {
+            monitor.commanded(playing: false, at: Date())
+            throw error
+        }
+        monitor.commanded(playing: true, at: Date())
+        push(rate: requestedRate)
     }
 
     func stopPlayback() async {
         rateTask?.cancel()
-        noteCommand(playing: false)
-        player.stop()
+        playGeneration += 1
+        monitor.commanded(playing: false, at: Date())
+        if current != nil { player.stop() }
         current = nil
         queuedNextID = nil
     }
@@ -193,38 +231,31 @@ final class AppleMusicProvider: MusicProviding {
         return rate > 0 ? rate : 1
     }
 
-    private func noteCommand(playing: Bool) {
-        expectsPlaying = playing
-        lastCommandAt = Date()
+    var position: TimeInterval? {
+        current != nil && player.state.playbackStatus == .playing ? player.playbackTime : nil
     }
 
     func poll() {
-        guard current != nil, Date().timeIntervalSince(lastCommandAt) > 2.5 else { return }
+        let now = Date()
+        guard current != nil, monitor.isSettled(at: now) else { return }
         detectAdvance()
-        switch player.state.playbackStatus {
-        case .playing:
-            if !expectsPlaying {
-                expectsPlaying = true
-                onEvent?(.resumedExternally)
-            }
-            verifyRate()
+        let status: StreamingPlayerMonitor.Status = switch player.state.playbackStatus {
+        case .playing: .playing
+        case .paused: .paused
+        case .stopped: .stopped
+        case .interrupted: .interrupted
+        default: .other
+        }
+        switch monitor.observe(status, position: player.playbackTime, at: now) {
+        case .pausedExternally:
+            rateTask?.cancel()
+            onEvent?(.pausedExternally)
         case .interrupted:
-            if expectsPlaying {
-                expectsPlaying = false
-                onEvent?(.interrupted)
-            }
-        case .stopped:
-            if expectsPlaying, !endReported {
-                endReported = true
-                onEvent?(.trackEnding)
-            }
-        case .paused:
-            if expectsPlaying {
-                expectsPlaying = false
-                onEvent?(.pausedExternally)
-            }
-        default:
-            break
+            rateTask?.cancel()
+            onEvent?(.interrupted)
+        case .resumedExternally: onEvent?(.resumedExternally)
+        case .ended: onEvent?(.trackEnding)
+        case nil: if status == .playing { verifyRate() }
         }
     }
 
@@ -247,7 +278,7 @@ final class AppleMusicProvider: MusicProviding {
         if rateMisses <= 3 {
             player.state.playbackRate = Float(requestedRate)
         } else {
-            requestedRate = Double(player.state.playbackRate)
+            requestedRate = 1
             rateMisses = 0
             onEvent?(.tempoControlLost)
         }

@@ -24,14 +24,14 @@ struct OnboardingView: View {
         VStack(spacing: 20) {
             Spacer()
             Image(systemName: "figure.run")
-                .font(.system(size: 70, weight: .bold))
+                .pacerFont(70, .bold, design: .default)
                 .foregroundStyle(Theme.accent)
             Text("Run to your rhythm.")
-                .font(.system(size: 34, weight: .black, design: .rounded))
+                .pacerFont(34, .black)
                 .foregroundStyle(Theme.textPrimary)
                 .multilineTextAlignment(.center)
             Text("Pacer turns your music into a running DJ that responds to your pace.")
-                .font(.system(size: 17, design: .rounded))
+                .pacerFont(17)
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 36)
@@ -45,7 +45,7 @@ struct OnboardingView: View {
         VStack(spacing: 16) {
             Spacer()
             Text("Choose music.")
-                .font(.system(size: 30, weight: .black, design: .rounded))
+                .pacerFont(30, .black)
                 .foregroundStyle(Theme.textPrimary)
 
             sourceCard(
@@ -76,7 +76,7 @@ struct OnboardingView: View {
             }
 
             Text("You can add songs and change this any time on the Run screen.")
-                .font(.system(size: 13, design: .rounded))
+                .pacerFont(13)
                 .foregroundStyle(Theme.textTertiary)
             Spacer()
             nextButton("Next") { withAnimation { page = 2 } }
@@ -89,7 +89,7 @@ struct OnboardingView: View {
         VStack(spacing: 16) {
             Spacer()
             Text("How should Pacer run?")
-                .font(.system(size: 30, weight: .black, design: .rounded))
+                .pacerFont(30, .black)
                 .foregroundStyle(Theme.textPrimary)
                 .multilineTextAlignment(.center)
 
@@ -112,7 +112,7 @@ struct OnboardingView: View {
             }
 
             Text("On your first run, iPhone asks for Motion & Fitness access. That is how Pacer feels your steps.")
-                .font(.system(size: 13, design: .rounded))
+                .pacerFont(13)
                 .foregroundStyle(Theme.textTertiary)
                 .multilineTextAlignment(.center)
 
@@ -131,21 +131,21 @@ struct OnboardingView: View {
         Button(action: action) {
             HStack(spacing: 14) {
                 Image(systemName: icon)
-                    .font(.system(size: 26, weight: .bold))
+                    .pacerFont(26, .bold, design: .default)
                     .foregroundStyle(selected ? Theme.accent : Theme.textSecondary)
                     .frame(width: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .pacerFont(17, .bold)
                         .foregroundStyle(Theme.textPrimary)
                     Text(subtitle)
-                        .font(.system(size: 13, design: .rounded))
+                        .pacerFont(13)
                         .foregroundStyle(Theme.textSecondary)
                         .multilineTextAlignment(.leading)
                 }
                 Spacer()
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 22))
+                    .pacerFont(22, design: .default)
                     .foregroundStyle(selected ? Theme.accent : Theme.textTertiary)
             }
             .padding(16)
@@ -160,7 +160,7 @@ struct OnboardingView: View {
     private func nextButton(_ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 18, weight: .heavy, design: .rounded))
+                .pacerFont(18, .heavy)
                 .frame(maxWidth: .infinity)
                 .frame(height: 58)
                 .background(Theme.accent, in: Capsule())

@@ -1,5 +1,5 @@
 # XcodeGen spec — regenerate the Xcode project with:
-#   brew install xcodegen && xcodegen generate --spec ios/project.yml --project ios
+#   ./ios/setup.sh
 # CI does exactly this (.github/workflows/ci.yml), so the .xcodeproj is not
 # committed and can never drift from this spec.
 name: Pacer
@@ -16,10 +16,13 @@ packages:
     url: https://github.com/supabase/supabase-swift.git
     from: "2.0.0"
 
+configFiles:
+  Debug: Signing.xcconfig
+  Release: Signing.xcconfig
+
 settings:
   base:
     SWIFT_VERSION: "5.10"
-    DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -35,7 +38,7 @@ targets:
         product: Supabase
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.bridgeway404.pacer
+        PRODUCT_BUNDLE_IDENTIFIER: $(PACER_BUNDLE_ID)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         SUPPORTS_MACCATALYST: NO
@@ -54,8 +57,15 @@ targets:
         NSAppleMusicUsageDescription: >-
           Pacer plays your playlists and songs while you run, and reads their
           titles and BPM to match them to your running cadence.
+        NSLocationWhenInUseUsageDescription: >-
+          Only for the optional locked-screen helper: it keeps Pacer awake while
+          your iPhone is locked. Your location is neither stored nor sent.
         UIBackgroundModes:
           - audio
+          - location
+        # Run logs can be copied from the Files app or Finder.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
 
   # Hosted unit tests: exercise AVFoundation/app code PacerKit can't reach.
   PacerTests:
@@ -67,7 +77,7 @@ targets:
       - target: Pacer
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.bridgeway404.pacer.tests
+        PRODUCT_BUNDLE_IDENTIFIER: $(PACER_BUNDLE_ID).tests
         GENERATE_INFOPLIST_FILE: YES
 
   PacerUITests:
@@ -79,7 +89,7 @@ targets:
       - target: Pacer
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.bridgeway404.pacer.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: $(PACER_BUNDLE_ID).uitests
         GENERATE_INFOPLIST_FILE: YES
 
 schemes:

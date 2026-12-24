@@ -149,6 +149,17 @@ struct MusicDirectorTests {
         #expect(d.resumeByUser(now: at(100)) == [.resume])
     }
 
+    @Test("pressing play while still standing is not undone a second later")
+    func playWhileStanding() {
+        var d = director()
+        _ = d.start(now: at(0))
+        _ = d.handle(decision(.stop, 160, 200), now: at(200))
+        #expect(d.tick(now: at(381)) == [.pause])
+        #expect(d.resumeByUser(now: at(390)) == [.resume])
+        #expect(d.tick(now: at(391)).isEmpty)
+        #expect(d.tick(now: at(571)) == [.pause], "the timeout starts anew")
+    }
+
     @Test("phone call: resumes when the system says so, otherwise waits for the runner")
     func interruptions() {
         var d = director()

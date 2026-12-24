@@ -74,9 +74,12 @@ struct RunView: View {
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showMusic) { MusicSetupView() }
+        .onChange(of: coordinator.lastSummary) { if coordinator.lastSummary != nil { showSummary = true } }
         .sheet(isPresented: $showSummary) {
             if let summary = coordinator.lastSummary {
-                SessionSummaryView(summary: summary, logURL: coordinator.lastLogURL)
+                SessionSummaryView(
+                    summary: summary, logURL: coordinator.lastLogURL, suspendedTime: coordinator.suspendedTime
+                )
                     .presentationDetents([.large])
             }
         }
@@ -97,11 +100,11 @@ struct RunView: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("PACER")
-                    .font(.system(size: 14, weight: .black, design: .rounded))
+                    .pacerFont(14, .black)
                     .tracking(5)
                     .foregroundStyle(Theme.accent)
                 Text(formatDuration(coordinator.elapsed))
-                    .font(.system(size: 26, weight: .heavy, design: .rounded))
+                    .pacerFont(26, .heavy)
                     .monospacedDigit()
                     .foregroundStyle(Theme.textPrimary)
                     .contentTransition(.numericText())
@@ -113,7 +116,7 @@ struct RunView: View {
                 if coordinator.providerKind != .coreMotion {
                     // Never let made-up cadence pass for a real measurement.
                     Text(coordinator.providerKind == .simulator ? "SIMULATED CADENCE" : "TAPPED CADENCE")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .pacerFont(10, .bold)
                         .tracking(1)
                         .foregroundStyle(Theme.warn)
                 }
@@ -132,7 +135,7 @@ struct RunView: View {
             )
             if let gap = coordinator.paceGapSpm {
                 Text(gapText(gap))
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .pacerFont(17, .bold)
                     .foregroundStyle(abs(gap) <= 4 ? Theme.accent : Theme.warn)
                     .contentTransition(.numericText())
             }
@@ -183,7 +186,7 @@ struct RunView: View {
                 coordinator.togglePlayback()
             } label: {
                 Image(systemName: coordinator.isMusicPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 24, weight: .bold))
+                    .pacerFont(24, .bold, design: .default)
                     .frame(width: 68, height: 68)
                     .background(Theme.surfaceRaised, in: Circle())
                     .foregroundStyle(Theme.textPrimary)
@@ -195,7 +198,7 @@ struct RunView: View {
                 coordinator.skip()
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 22, weight: .bold))
+                    .pacerFont(22, .bold, design: .default)
                     .frame(width: 68, height: 68)
                     .background(Theme.surfaceRaised, in: Circle())
                     .foregroundStyle(Theme.textPrimary)
@@ -213,9 +216,9 @@ struct RunView: View {
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: "hand.tap.fill")
-                    .font(.system(size: 30, weight: .bold))
+                    .pacerFont(30, .bold, design: .default)
                 Text("TAP EACH STEP")
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .pacerFont(12, .bold)
                     .tracking(2)
             }
             .frame(maxWidth: .infinity)
@@ -237,15 +240,15 @@ struct RunView: View {
                     }
                 } label: {
                     Label("Start Run", systemImage: "figure.run")
-                        .font(.system(size: 18, weight: .heavy, design: .rounded))
+                        .pacerFont(18, .heavy)
                         .frame(maxWidth: .infinity)
                         .frame(height: 62)
                         .background(Theme.accent, in: Capsule())
                         .foregroundStyle(.black)
-                        .opacity(coordinator.isStarting ? 0.5 : 1)
+                        .opacity(coordinator.isStarting || coordinator.isEnding ? 0.5 : 1)
                 }
                 .buttonStyle(.plain)
-                .disabled(coordinator.isStarting)
+                .disabled(coordinator.isStarting || coordinator.isEnding)
             case .running, .paused:
                 Button {
                     coordinator.togglePause()
@@ -254,7 +257,7 @@ struct RunView: View {
                         coordinator.runState == .paused ? "Resume" : "Pause",
                         systemImage: coordinator.runState == .paused ? "play.fill" : "pause.fill"
                     )
-                    .font(.system(size: 17, weight: .heavy, design: .rounded))
+                    .pacerFont(17, .heavy)
                     .frame(maxWidth: .infinity)
                     .frame(height: 62)
                     .background(Theme.surfaceRaised, in: Capsule())
@@ -266,7 +269,7 @@ struct RunView: View {
                     confirmEnd = true
                 } label: {
                     Label("End", systemImage: "stop.fill")
-                        .font(.system(size: 17, weight: .heavy, design: .rounded))
+                        .pacerFont(17, .heavy)
                         .frame(maxWidth: .infinity)
                         .frame(height: 62)
                         .background(Theme.warn, in: Capsule())
@@ -278,7 +281,6 @@ struct RunView: View {
                     Button("End Run", role: .destructive) {
                         Task {
                             await coordinator.endRun()
-                            showSummary = coordinator.lastSummary != nil
                         }
                     }
                     Button("Keep Running", role: .cancel) {}

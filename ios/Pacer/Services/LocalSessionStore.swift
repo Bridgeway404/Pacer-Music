@@ -71,14 +71,42 @@ enum LocalSessionStore {
             .sorted { $0.startedAt > $1.startedAt }
     }
 
-    /// Field-test log next to the run, shareable from the summary.
-    static func saveLog(_ csv: String, id: UUID) throws -> URL {
+    // MARK: Diagnostic logs (also visible in the Files app under Pacer)
+
+    private static var logDirectory: URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("run-logs", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("pacer-run-\(id.uuidString.prefix(8)).csv")
-        try Data(csv.utf8).write(to: url, options: .atomic)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func stamp(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd-HHmm"
+        return formatter.string(from: date)
+    }
+
+    static func saveLog(_ csv: String, id: UUID, startedAt: Date) throws -> URL {
+        let url = logDirectory.appendingPathComponent("pacer-run-\(stamp(startedAt))-\(id.uuidString.prefix(4)).csv")
+        try write(csv, to: url)
         return url
+    }
+
+    static func saveReport(_ text: String) throws -> URL {
+        let url = logDirectory.appendingPathComponent("pacer-tempo-check-\(stamp(Date())).txt")
+        try write(text, to: url)
+        return url
+    }
+
+    /// Readable and writable while the phone is locked: runs are saved then.
+    private static func write(_ text: String, to url: URL) throws {
+        try Data(text.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static func logs() -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: logDirectory, includingPropertiesForKeys: nil)) ?? [])
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
     static func delete(id: UUID) {

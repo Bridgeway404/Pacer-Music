@@ -43,8 +43,26 @@ struct SettingsView: View {
                     }
                     .listRowBackground(Theme.surface)
 
+                    Section {
+                        Toggle("Record run diagnostics", isOn: $coordinator.recordsDiagnostics)
+                        NavigationLink("Saved logs") { LogListView() }
+                        Toggle("Show live panel on Run screen", isOn: $showDiagnostics)
+                    } header: {
+                        Text("Diagnostics")
+                    } footer: {
+                        Text("Records cadence, targets, tempo, delays and errors once a second. Stays on this iPhone until you share it. Contains song titles but no location.")
+                    }
+                    .listRowBackground(Theme.surface)
+
+                    Section {
+                        Toggle("Locked-screen helper", isOn: $coordinator.keepsAwakeWhenLocked)
+                            .disabled(coordinator.isActive)
+                    } footer: {
+                        Text("Turn on if a log shows that iOS suspended Pacer. It uses location access to stay awake while locked; your location is not stored or sent. Uses more battery.")
+                    }
+                    .listRowBackground(Theme.surface)
+
                     Section("Developer") {
-                        Toggle("Diagnostics panel", isOn: $showDiagnostics)
                         Button("Replay onboarding") { hasOnboarded = false }
                             .foregroundStyle(Theme.accentAlt)
                     }

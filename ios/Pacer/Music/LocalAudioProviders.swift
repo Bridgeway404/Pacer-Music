@@ -48,6 +48,7 @@ class RenderedMusicProvider: MusicProviding {
     func stopPlayback() async { engine.stop() }
     func poll() {}
     var audibleRate: Double { engine.currentRate }
+    var position: TimeInterval? { engine.isPlaying ? engine.position : nil }
 }
 
 /// Bundled, procedurally generated loops (scripts/generate-demo-audio.mjs).
