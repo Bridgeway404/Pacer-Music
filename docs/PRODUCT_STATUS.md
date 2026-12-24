@@ -40,7 +40,7 @@ S = simulated · M = missing · B = blocked
 | --- | --- | --- | --- |
 | Cadence engine | P | V | 105 PacerKit tests, with readings 0.6 to 3 s apart: smoothing, spikes, stop/resume, half/double time |
 | iPhone pedometer | P | U | Real sensor is the default. Actual delay and accuracy unknown |
-| Follow Me | P | V in Simulator, U on device | 154→170 SPM followed in 12.1 s end to end. At a 3 s reading interval the engine alone takes 12 s, so 10–15 s is likely but tight |
+| Follow Me | P | V in Simulator, U on device | 154→170 SPM followed in 12–13 s in every CI run, about half of which is the simulated runner speeding up. In steady running, feet and music agreed in 100% of checks. At a 3 s reading interval the engine alone takes 12 s, so 10–15 s is likely but tight |
 | Pace Me | P | V in Simulator, U on device | Target steers music at once; shows the gap; works without a sensor |
 | Tempo, pitch preserved | P | V | Rendered audio within 1% of requested tempo; a 440 Hz tone stays 440 Hz from 0.8× to 1.25×. Sound quality with real songs not judged |
 | Transitions, ducking | M | V | 3 s crossfade, lower volume on stop |
@@ -52,7 +52,7 @@ S = simulated · M = missing · B = blocked
 | Lock screen controls | M | U | Pacer Beats and My Music; Apple Music supplies its own |
 | Saving runs | P | V locally, U in cloud | Copy every 30 s; older saved runs still load. Cloud tables have never held a row |
 | Diagnostic log | M | V | One row a second: cadence, target, song BPM, rate asked, reported and measured, delay, errors. Shareable |
-| Accessibility | P | V on Run screen | Apple's audit fails CI on any finding there. Other screens not audited |
+| Accessibility | P | V on Run screen | Apple's audit now fails CI on findings there. Accepted: text growth is capped at 1.7×. Contrast findings are settled by measuring pixels. Other screens not audited |
 | Installation | M | U | [One script and Xcode](INSTALL.md). CI runs the script and builds for iPhone hardware, unsigned; signing needs your Mac |
 | Background running | P | U | Background audio was already declared, but stops paused it. Now relies on continuous audio, detects suspension, and has an optional location-based helper |
 | App Store readiness | M | P | Privacy manifest and purpose texts done. Missing: account deletion in the app, required since accounts can be created (guideline 5.1.1(v)); privacy policy; store listing |
@@ -68,6 +68,7 @@ S = simulated · M = missing · B = blocked
 ## How to verify
 
 - Engine: `swift test --package-path ios/PacerKit`
+- Current result: the latest run on the [Actions page](https://github.com/Bridgeway404/Pacer-Music/actions).
 - App: the "iOS Simulator tests" CI job. Lines starting `PROBE` are measurements. The
   `ios-test-results` artifact holds screenshots of each screen.
 - Device: [DEVICE_TEST_PROTOCOL.md](DEVICE_TEST_PROTOCOL.md). **Not performed.**
@@ -84,6 +85,7 @@ A second reviewer read the code without knowing our conclusions. Confirmed and f
 - Starting a run right after ending one could break the new run.
 - After headphone loss, the lock screen could not restart the music.
 - The accessibility test printed its findings and passed regardless.
+- `setup.sh`, written later, first failed on macOS and then crashed now and then; CI caught both.
 - An end-to-end test judged beat accuracy over a run made of tempo changes and failed at
   random. It now measures steady running.
 - Documents claimed 4.2 s readings were tested, and that nothing was known about Apple
