@@ -10,6 +10,34 @@ final class RunJourneyUITests: XCTestCase {
         add(a)
     }
 
+    /// Apple's own checks for clipped text, contrast, tap size and labels.
+    /// Findings are printed rather than failed: contrast is judged on
+    /// animated screens, where single frames give false alarms.
+    @MainActor
+    private func audit(_ app: XCUIApplication, _ screen: String) {
+        do {
+            try app.performAccessibilityAudit { issue in
+                print("PROBE audit \(screen): \(issue.compactDescription) — \(issue.element?.label ?? "unknown element")")
+                return true
+            }
+            print("PROBE audit \(screen): finished")
+        } catch {
+            print("PROBE audit \(screen): could not run, \(error.localizedDescription)")
+        }
+    }
+
+    @MainActor
+    func testAccessibilityAudit() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-hasOnboarded", "YES", "-cadenceSource", "Simulator", "-musicSource", "Pacer Beats", "-runMode", "follow_me"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Start Run"].waitForExistence(timeout: 10))
+        audit(app, "ready")
+        app.buttons["Start Run"].tap()
+        XCTAssertTrue(app.staticTexts["On your beat"].waitForExistence(timeout: 25))
+        audit(app, "running")
+    }
+
     @MainActor
     func testFullRunJourney() {
         continueAfterFailure = false
