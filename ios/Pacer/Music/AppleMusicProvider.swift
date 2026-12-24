@@ -230,9 +230,8 @@ final class AppleMusicProvider: MusicProviding {
 
     private func detectAdvance() {
         guard let entry = player.queue.currentEntry, let current, entry.title != current.name else { return }
-        let match = knownTracks.values.first {
-            $0.name == entry.title && (entry.subtitle.map { s in s.contains($0.artist) } ?? true)
-        } ?? knownTracks.values.first { $0.name == entry.title }
+        let sameTitle = knownTracks.values.filter { $0.name == entry.title }
+        let match = sameTitle.first { entry.subtitle?.contains($0.artist) == true } ?? sameTitle.first
         guard let match, match.id != current.id else { return }
         self.current = match
         queuedNextID = nil
