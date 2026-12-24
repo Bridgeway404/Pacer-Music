@@ -20,7 +20,7 @@ if command -v xcodegen >/dev/null; then
 else
   XCODEGEN=.tools/xcodegen/bin/xcodegen
   if [ ! -x "$XCODEGEN" ]; then
-    echo "Downloading XcodeGen $XCODEGEN_VERSION…"
+    echo "Downloading XcodeGen ${XCODEGEN_VERSION}..."
     mkdir -p .tools
     curl -fsSL -o .tools/xcodegen.zip \
       "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"

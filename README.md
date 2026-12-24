@@ -4,7 +4,8 @@
 running cadence (steps per minute) and matches the music experience to it.
 
 - **Follow Me** — run naturally; Pacer detects sustained cadence changes and moves the
-  musical target with you within ~10–15 seconds, while ignoring noise and brief spikes.
+  musical target with you, while ignoring noise and brief spikes. The goal is 10–15
+  seconds; the Simulator reaches about 12, an iPhone has not been measured.
 - **Pace Me** — pick the cadence you *want* (e.g. 170 SPM); the music centers on that
   tempo and pulls you toward it, while the UI shows your live gap to target.
 
@@ -18,7 +19,7 @@ run on an iPhone.
 | --- | --- |
 | **Pacer Beats** (built in) | Changes the tempo to match your steps, pitch preserved |
 | **My Music** (your DRM-free songs) | The same; BPM is measured on the phone |
-| **Apple Music** | Picks songs near your cadence and nudges their speed within Apple's API |
+| **Apple Music** | Picks songs near your cadence. Changes their speed only if a check on your iPhone proves that works |
 | Spotify | Not supported; its policy rules out the core idea ([why](docs/INTEGRATIONS.md)) |
 
 ## Repository layout
@@ -30,7 +31,7 @@ run on an iPhone.
   PacerKit/            SwiftPM package: all decision logic, tests on any platform
   PacerTests/          Audio rendering, interruptions, end-to-end loop (Simulator)
   PacerUITests/        Runner's journey with screenshots
-/docs                  PRODUCT_STATUS, DEVICE_TEST_PROTOCOL, ARCHITECTURE, INTEGRATIONS
+/docs                  PRODUCT_STATUS, INSTALL, DEVICE_TEST_PROTOCOL, ARCHITECTURE, INTEGRATIONS
 /supabase/migrations   Postgres schema (optional cloud history)
 /scripts               Generator for the built-in beats
 /web                   Historical TypeScript prototype
@@ -38,16 +39,14 @@ run on an iPhone.
 
 ## Building the iOS app
 
-Requirements: macOS with Xcode 16+, [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+Requirements: macOS with Xcode 16+.
 
 ```bash
-cd ios
-xcodegen generate          # produces Pacer.xcodeproj from project.yml
-open Pacer.xcodeproj       # build & run the "Pacer" scheme on an iOS 17+ simulator/device
+./ios/setup.sh             # fetches XcodeGen if needed, generates and opens the project
 ```
 
 CI (GitHub Actions) runs on every push: PacerKit tests on Linux and macOS, an unsigned
-Simulator build, app unit and UI tests on a Simulator, and the web prototype's tests.
+Simulator and iPhone builds, app unit and UI tests on a Simulator, and the web prototype's tests.
 
 Run the engine tests directly:
 
@@ -56,9 +55,10 @@ swift test --package-path ios/PacerKit    # any platform with a Swift 6 toolchai
 cd web && npm ci && npx vitest run        # historical prototype
 ```
 
-To run on your iPhone, follow [docs/DEVICE_TEST_PROTOCOL.md](docs/DEVICE_TEST_PROTOCOL.md).
+**On your iPhone:** [docs/INSTALL.md](docs/INSTALL.md), then
+[the 20-minute run](docs/DEVICE_TEST_PROTOCOL.md).
 Without a device, the Simulator uses a simulated runner you can steer from the
-diagnostics panel (Settings → Diagnostics panel).
+diagnostics panel (Settings → Show live panel).
 
 ## Supabase backend
 

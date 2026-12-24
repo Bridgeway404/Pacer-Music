@@ -4,45 +4,49 @@ _Researched 2026-12-24 against official documentation where reachable. Items mar
 † come from search excerpts of the official page, because this environment could not
 open the page itself; re-read them before relying on exact wording._
 
-## Two experiences, kept distinct
+## Capability matrix
 
-- **Adaptive tempo** — the song itself speeds up and slows down with the runner,
-  pitch preserved. Pacer renders the audio. Needs audio Pacer may process:
-  **Pacer Beats** and **My Music** (DRM-free files).
-- **Streaming** — the provider renders the audio. Pacer picks songs near the
-  runner's cadence and, on Apple Music only, asks Apple's player to change speed
-  slightly.
+**V** verified by automated tests · **D** works by design or documentation, but needs the
+device run · **?** contradictory evidence, only a test on your iPhone can tell · **✗** not
+available or not permitted. Nothing has been verified on a physical iPhone.
 
-| | Pacer Beats | My Music | Apple Music | Spotify |
+| | Pacer Beats | My Music (DRM-free files) | Apple Music subscription | Spotify |
 | --- | --- | --- | --- | --- |
-| Sign-in | none | none | Yes, MusicKit | Yes, OAuth (≤5 users in development mode†) |
-| Playlists/library | bundled | files; DRM-free iTunes songs | Yes | Yes |
-| BPM | exact | measured on-device, correctable | Not in catalog; library "BPM" field, or tap once | No: Audio Features closed to new apps since 2024-11-27† |
-| Playback control | full | full | queue, play/pause/skip | Premium required† |
-| Change tempo | ✅ 0.80–1.25× | ✅ 0.80–1.25× | ⚠️ official API, 0.88–1.14× here, unverified on device | ❌ |
-| Pitch preserved | ✅ measured in CI | ✅ same engine | not documented; test C5 | n/a |
-| Raw audio processing | ✅ ours | ✅ user's own files | ❌ | ❌ |
-| Crossfade / ducking | ✅ | ✅ | ❌ | ❌ prohibited |
-| State in Pacer | working in CI | working in CI | implemented, unverified | not built, by decision |
+| **Real playback-rate change** | **V** 0.80–1.25× | **V** 0.80–1.25× | **?** official control, reported broken on iOS 17 (background) and 26.0 | ✗ prohibited† |
+| **Pitch preserved** | **V** 440 Hz stays 440 Hz | **V** same engine; sound of real songs: D | **?** not documented; one user says kept | ✗ |
+| **BPM available** | **V** exact | **V** measured on the phone; real songs: D | ✗ from Apple. The library "BPM" field, or tapped in once: D | ✗ closed to new apps† |
+| **Adaptive track selection** | **V** | **V** | **D** logic tested, Apple's queue not | Possible only with typed-in BPM; not built |
+| Crossfade, quieter when you stop | **V** | **V** | ✗ | ✗ prohibited† |
+| Keeps adapting while locked | **D** | **D** | **?** needs a test; optional helper | – |
+| Headphone and lock-screen buttons | **D** | **D** | **D** Apple's own | – |
+| Accounts and cost | none | none | subscription, and probably paid developer membership | Premium, max. 5 testers† |
 
-## Apple Music
+## Can Apple Music deliver Follow Me and Pace Me?
 
-**Correction to earlier versions of this document.** They said MusicKit offers no tempo
-control and no BPM is reachable. Both were wrong:
+**Not the experience as envisioned, and it must not be promised.** What it can deliver
+dependably is good song choice: the next song suits your cadence, at its normal speed.
+Songs that bend to your steps are certain only with Pacer Beats and My Music.
 
-- [`MusicPlayer.State.playbackRate`](https://developer.apple.com/documentation/musickit/musicplayer/state-swift.class/playbackrate)
-  is `{ get set }`: "Setting the value of this property changes the playback rate accordingly."
-  Apple disabled it for subscription content in iOS 15.4 and
-  [restored it in 15.5](https://9to5mac.com/2022/05/06/ios-15-5-re-enables-api-to-let-apple-music-third-party-clients-change-playback-speed/).
-  An Apple engineer notes [`play()` resets it to 1.0](https://developer.apple.com/forums/thread/687931),
-  and a developer reported it
-  [ignored on iOS 16.4.1](https://gist.github.com/Czajnikowski/5eed414975baec3dbb0b59f3316eecfa).
-  We found nothing about iOS 17 or later. Pacer therefore sets it on both sides of
-  `play()`, reads it back every second, and after repeated misses tells the runner and
-  switches to song selection.
-- [`MPMediaItem.beatsPerMinute`](https://developer.apple.com/documentation/mediaplayer/mpmediaitem/beatsperminute)
-  exposes the "BPM" field of library songs. It is usually empty unless the user or a
-  tagging tool filled it. The MusicKit `Song` type has no tempo property.
+| Needed | Apple Music |
+| --- | --- |
+| Song speeds up and slows down with you | Allowed on paper. In March 2022 an Apple engineer wrote that rate changes were for owned songs only; two months later Apple [reversed this and re-enabled subscription songs](https://developer.apple.com/forums/thread/702397) in iOS 15.5. The control is [documented as settable](https://developer.apple.com/documentation/musickit/musicplayer/state-swift.class/playbackrate) |
+| …dependably | No. It regressed in 15.4 and in the 16.1 betas. On **iOS 17** a developer reports that changes made [in the background are ignored while the requested value is still reported](https://developer.apple.com/forums/thread/735875)‡. On **iOS 26.0** three developers report that the older form of Apple's app player [forces the rate to 0 or 1, with noise and dropouts; fine on iOS 18](https://developer.apple.com/forums/thread/801861). No reply from Apple there, and we found no confirmation of a fix |
+| …with natural voices | Undocumented. One developer says [pitch is kept](https://developer.apple.com/forums/thread/702397); an app tested in a browser found [warbling and pitch changes](https://github.com/rudilopez/classtempo/pull/23) and gave up |
+| Pacer knows each song's tempo | No. The runner taps it in once per song, or has tagged the library |
+| Smooth transitions, quieter when you stop | No control over either |
+| Pacer awake behind a locked screen | Apple promises that [the music continues](https://developer.apple.com/documentation/musickit/applicationmusicplayer), not that the app does. The pedometer [stops while an app is suspended](https://developer.apple.com/documentation/coremotion/cmpedometer/startupdates(from:withhandler:)) |
+
+‡ Read as a search excerpt only; the page refused to load.
+
+**What Pacer does about it.** Apple Music plays at normal speed by default. The in-app
+**tempo check** plays a song at 100, 110 and 90% and compares the song position with the
+clock, so a player that merely accepts the command is caught. Only a pass unlocks tempo
+changes, and only for that iOS version. During a run the same measurement continues; ten
+seconds of disobedience and Pacer returns to song choice. Pitch must be judged by ear.
+
+Other running apps advertise similar features; we could not open their pages to check how.
+
+## Apple Music, further rules
 
 **Limits we respect** (Apple Developer Program License Agreement 3.3.6(D)): play
 MusicKit content "only as rendered by the MusicKit APIs"; no downloading, uploading or
@@ -53,13 +57,7 @@ clause about playback rate in the sections read (3.3.8 onward was not read).
 Pacer does not analyze Apple's preview clips to get BPM, because that would mean
 downloading MusicKit content.
 
-**Setup:** paid developer account, MusicKit app service enabled for
-`com.bridgeway404.pacer`, a device with an active subscription. No playback in the
-Simulator.
-
-**Open:** does iOS keep Pacer running (and measuring) behind a locked screen when
-Apple's player, not Pacer, produces the audio? If not, the queued songs still play but
-stop adapting. Test C6 answers it.
+**Setup:** see [INSTALL.md](INSTALL.md). No playback in the Simulator.
 
 ## My Music (DRM-free files)
 
@@ -67,7 +65,7 @@ The practical route to the full product with real songs, today, at no cost. File
 through the system file picker, or purchased/ripped songs through the system song
 picker (`hasProtectedAsset == false` with an `assetURL`). Tempo estimation runs on the
 phone (`BpmEstimator`); half/double errors do not matter to a runner. Accuracy is
-measured on synthetic material only; test C1 covers real songs.
+measured on synthetic material only; the run covers real songs.
 
 ## Spotify — do not build now
 

@@ -60,8 +60,16 @@ plus a glide of 1.5–5 s. The pedometer's own lag comes on top and is unmeasure
 - If the current song cannot reach the target it is stretched to the limit, and replaced
   only if another song can reach it and this one has played 25 s.
 - When the runner stops, music is lowered to 25%, not paused, for the same
-  suspension reason. After 3 minutes it pauses, and may then need a tap to restart.
+  suspension reason. After 3 minutes it pauses, and may then need a press of play.
 - A pause by the runner beats every automatic resume.
+
+## Streaming player
+
+`StreamingPlayerMonitor` turns once-a-second observations of Apple's player into events.
+It ignores everything while a song loads and needs two agreeing polls, because the player
+shows "paused" and "stopped" while loading and at the end of its queue. `RateMeter`
+derives the true rate from song position against the clock. Never verify a rate by reading
+back the property that was just set.
 
 ## Audio engine
 
@@ -81,8 +89,11 @@ tests, but the two are no longer expected to agree.
 - `RunCoordinator`, providers and the audio engine are `@MainActor`. Samples arrive
   through an `AsyncStream`; rates are ~1 Hz.
 - The `audio` background mode keeps the app running while its own audio plays, and the
-  pedometer keeps reporting. Unverified on a device (protocol test A4). For Apple Music
-  the audio belongs to Apple's player, so this may not hold (test C6).
+  pedometer keeps reporting. Unverified on a device. For Apple Music the audio belongs
+  to Apple's player, so this may not hold. A late one-second tick reveals suspension; it
+  is logged and not mistaken for a stop. `BackgroundKeeper` (off by default) keeps the
+  app awake with background location. It is a field-test aid: before an App Store
+  release, replace it with `HKWorkoutSession`.
 
 ## Persistence
 
@@ -91,4 +102,5 @@ tests, but the two are no longer expected to agree.
 - Signed out → the same summary as JSON in the app's Documents directory.
 - History merges both. During a run a copy is written every 30 s, so a crash or empty
   battery loses at most that much.
-- `Documents/run-logs/*.csv`: field-test log, shareable from the run summary.
+- `Documents/run-logs/`: one CSV per run (`RunLog`) and tempo-check reports. Shareable
+  from the summary, Settings → Saved logs and the Files app.
