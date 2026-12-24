@@ -7,89 +7,88 @@
    SwiftUI, CoreMotion, MusicKit, AVFoundation, and Supabase never appear inside it.
 2. **Platform services are adapters.** The app layer (`ios/Pacer`) adapts
    CMPedometer → `CadenceProviding`, MusicKit → `MusicProviding`,
-   AVAudioEngine → `DemoTempoEngine`, and hands plain values to PacerKit.
+   AVAudioEngine → `AdaptiveAudioEngine`, and hands plain values to PacerKit.
 3. **Determinism.** The cadence engine takes time from sample timestamps and explicit
    `tick(now:)` calls — never the wall clock — so every scenario is unit-testable.
 4. **Honest capabilities.** Every music provider declares
-   `MusicProviderCapabilities` (bpmMetadata / playbackControl / tempoShift +
-   limitations). UI and docs derive from that; nothing pretends a provider can do
+   `MusicProviderCapabilities` (tempo limits + limitations). UI and docs derive from that; nothing pretends a provider can do
    something it can't.
 
 ## Data flow
 
 ```
-CMPedometer / Simulator / Tap
-        │  CadenceSample (raw SPM, timestamp, source)
+CMPedometer (~2.5-3 s) / Simulated runner / Tap
+        │  PedometerCadence: steps since last report, never the run average
         ▼
-CadenceEngine (PacerKit)
-  median(5) → EMA(0.3) over a 10 s rolling window
-  hysteresis: |smoothed − target| < 4 SPM ⇒ no change
-  sustained-change: candidate must hold ≥ 5 s ⇒ retarget
-  stop detection: zero samples or 4 s silence
-        │  CadenceEngineUpdate (+ CadenceDecision on lock/retarget/stop/resume)
+CadenceEngine            smoothing, hysteresis, stop detection — all in seconds
+        │  CadenceDecision: initial_lock / retarget / stop / resume
         ▼
-RunCoordinator (@MainActor @Observable)
-  Follow Me: engine target = musical target
-  Pace Me:   user target   = musical target (engine still runs for the gap UI)
+MusicDirector            what plays, how fast, when to switch (pure state machine)
+        │  MusicCommand: play / setTempo / duck / unduck / pause / resume
+        ▼
+RunCoordinator           runs commands strictly in order, publishes UI state
         │
-        ├──▶ Sequencer.buildQueue → adaptive Up Next (BPM match ½x/1x/2x,
-        │     recency penalty, skip penalty, transition-jump penalty)
-        │
-        ├──▶ Demo source: BpmMatcher.recommendedTargetTempo →
-        │     DemoTempoEngine.setTargetBpm (eased ramp, rate clamped 0.6–1.6,
-        │     track switch when the stretch would exceed 0.8–1.25x)
-        │
-        ├──▶ Apple Music source: queue re-ranking only (no tempo control is
-        │     permitted on protected streams — selection, not manipulation)
-        │
-        └──▶ SessionRecorder → summary (avg/peak/on-beat%/trace/decisions)
-              → SupabaseService (signed in) or LocalSessionStore (JSON)
+        ├─▶ AdaptiveAudioEngine   Pacer Beats, My Music
+        ├─▶ AppleMusicProvider    ApplicationMusicPlayer
+        └─▶ SessionRecorder + RunLog → JSON / CSV / Supabase
 ```
 
-## Cadence engine tuning
-
-All constants live in `CadenceEngineConfig` (Swift) / `CadenceEngineConfig` (TS):
+## Cadence engine
 
 | Constant | Default | Meaning |
 | --- | --- | --- |
-| `window` | 10 s | rolling raw-sample window |
-| `medianWindow` | 5 | median pre-filter width (spike killer) |
-| `emaAlpha` | 0.3 | responsiveness of the smoothed signal |
-| `changeThresholdSpm` | 4 | hysteresis band around the locked target |
-| `sustain` | 5 s | how long a candidate change must persist |
-| `minSamplesForLock` | 5 | samples before the first lock |
-| `stopTimeout` | 4 s | silence ⇒ stopped |
+| `medianSpan` / min / max | 3 s / 3 / 7 samples | median pre-filter |
+| `emaTau` | 1.7 s | smoothing time constant |
+| `minSamplesForLock`, `minLockDuration` | 3, 2.4 s | first lock |
+| `changeThresholdSpm`, `sustain` | 4 SPM, 5 s | real pace change |
+| `trimThresholdSpm`, `trimSustain` | 2.5 SPM, 12 s | slow correction of a small persistent offset |
+| `stopConfirm` | 2 s | zeros must persist this long |
+| `min/maxStopTimeout` | 6–12 s | silence ⇒ stopped; 3× the sensor's own interval |
 
-End-to-end latency for a real sustained change ≈ smoothing lag (~3–5 s) + sustain
-(5 s) ≈ **8–12 s**, verified by the transition tests in both languages.
+**Always test at several sample rates.** The first version counted samples instead of
+seconds. At 0.6 s (the simulator) it passed every test; at the pedometer's > 2.5 s it
+could never collect enough samples in its window and never locked. Step response from a
+pace change to retarget is now 7.8 s at 0.6 s sampling, 10.2 s at 2.56 s and 12 s at 3 s,
+plus a glide of 1.5–5 s. The pedometer's own lag comes on top and is unmeasured.
 
-## Why a TypeScript twin exists
+## Music decisions
 
-The `/web` tree contains the original TS implementation of the same algorithms with a
-matching Vitest suite. It is (a) the executable behavioral spec the Swift port was
-verified against, (b) a future web/marketing playground. CI runs both suites; if they
-ever disagree on a scenario, that's a bug in one of them.
+- Music starts with the run at a warm-up tempo (last run's average, else 160 SPM), not
+  after the first lock. A phone locked right after Start must already have audio
+  running, or iOS suspends the app before it sees a step.
+- Tempo changes stay within `TempoLimits`; ½×/1×/2× is chosen by smallest stretch.
+- If the current song cannot reach the target it is stretched to the limit, and replaced
+  only if another song can reach it and this one has played 25 s.
+- When the runner stops, music is lowered to 25%, not paused, for the same
+  suspension reason. After 3 minutes it pauses, and may then need a tap to restart.
+- A pause by the runner beats every automatic resume.
 
-## Concurrency model (app layer)
+## Audio engine
 
-- `RunCoordinator` is `@MainActor @Observable`; SwiftUI reads it directly.
-- Cadence providers expose `AsyncStream<CadenceSample>`; the coordinator consumes the
-  stream in a Task and hops to the main actor per sample (sample rates are ~1–2 Hz —
-  trivial load).
-- `DemoTempoEngine` guards its status with a lock and marshals callbacks to the main
-  actor.
+Two decks (player → `AVAudioUnitTimePitch` → mixer) feed the main mixer. Each deck is
+connected with its file's own format. Files stream from disk. Track changes crossfade
+over 3 s at equal power. Calls, Siri, headphone loss and output changes are handled by
+rescheduling from the last rendered position.
 
-## Background behavior
+## The TypeScript twin
 
-- The `audio` background mode + `AVAudioSession(.playback)` keeps demo-audio playback
-  alive when the screen locks.
-- `CMPedometer.startUpdates` callbacks continue while the app is backgrounded-but-
-  running (audio keeps the process alive). True suspended-state cadence would need a
-  workout session via HealthKit — an investigation track, not in the MVP.
+`/web` is the historical prototype. PacerKit has moved past it (time-based engine,
+director, BPM estimation) and is now the only source of truth. CI still runs its
+tests, but the two are no longer expected to agree.
+
+## Concurrency and background
+
+- `RunCoordinator`, providers and the audio engine are `@MainActor`. Samples arrive
+  through an `AsyncStream`; rates are ~1 Hz.
+- The `audio` background mode keeps the app running while its own audio plays, and the
+  pedometer keeps reporting. Unverified on a device (protocol test A4). For Apple Music
+  the audio belongs to Apple's player, so this may not hold (test C6).
 
 ## Persistence
 
 - Signed in → `run_sessions` + downsampled `cadence_samples` (≤600 points) +
   `playback_decisions` in Supabase, all RLS-scoped to the user.
 - Signed out → the same summary as JSON in the app's Documents directory.
-- History merges both.
+- History merges both. During a run a copy is written every 30 s, so a crash or empty
+  battery loses at most that much.
+- `Documents/run-logs/*.csv`: field-test log, shareable from the run summary.
