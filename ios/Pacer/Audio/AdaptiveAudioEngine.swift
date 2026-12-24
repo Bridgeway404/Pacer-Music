@@ -71,7 +71,10 @@ final class AdaptiveAudioEngine {
     private(set) var currentRate: Double = 1
     private(set) var isPlaying = false
     /// Media seconds played of the current track.
-    var position: TimeInterval { Double(active.lastFrame) / active.sampleRate }
+    var position: TimeInterval {
+        if isPlaying { active.updatePosition() } // the timer's value may be half a second old
+        return Double(active.lastFrame) / active.sampleRate
+    }
     var duration: TimeInterval { Double(active.lengthFrames) / active.sampleRate }
 
     let engine = AVAudioEngine()

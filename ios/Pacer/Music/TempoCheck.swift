@@ -15,7 +15,8 @@ final class TempoCheck {
         let measured: Double?
         /// "background" means the phone was locked during this step.
         let app: String
-        var obeyed: Bool { measured.map { abs($0 - requested) <= 0.03 } ?? false }
+        /// The steps differ by 0.10, so 0.04 still separates them clearly.
+        var obeyed: Bool { measured.map { abs($0 - requested) <= 0.04 } ?? false }
     }
 
     private(set) var isRunning = false

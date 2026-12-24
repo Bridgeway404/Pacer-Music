@@ -41,7 +41,7 @@ struct RunView: View {
                     } else if !coordinator.isActive {
                         Text("Run naturally. The music finds your cadence and moves with you.")
                             .font(.subheadline)
-                            .foregroundStyle(Theme.textSecondary)
+                            .foregroundStyle(Theme.textPrimary)
                             .multilineTextAlignment(.center)
                     }
 
