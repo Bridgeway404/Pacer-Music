@@ -26,6 +26,9 @@ struct MusicSetupView: View {
                     }
                     .pickerStyle(.segmented)
                     .listRowInsets(EdgeInsets())
+                    .disabled(coordinator.isActive)
+                } footer: {
+                    if coordinator.isActive { Text("End this run to change the music source.") }
                 }
                 .listRowBackground(Color.clear)
 

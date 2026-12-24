@@ -420,7 +420,12 @@ final class AdaptiveAudioEngine {
     /// Output format changed (e.g. AirPods connected mid-run): the engine has
     /// stopped itself. Continue on the new output without the runner noticing.
     func handleConfigurationChange() {
-        guard isPlaying, !engine.isRunning || needsRebuild else { return }
+        guard isPlaying else {
+            // Changed while paused: reschedule when the runner presses play.
+            if active.source != nil { needsRebuild = true }
+            return
+        }
+        guard !engine.isRunning || needsRebuild else { return }
         finishFade()
         do {
             try rebuild()

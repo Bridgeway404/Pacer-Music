@@ -76,6 +76,7 @@ final class RunCoordinator {
         didSet { defaults.set(providerKind.rawValue, forKey: "cadenceSource") }
     }
     var musicSource: MusicSourceKind = .demo {
+        // The UI locks this during a run: queued commands belong to one player.
         didSet { if musicSource != oldValue { musicSourceChanged() } }
     }
     /// Pace Me target.
@@ -460,7 +461,7 @@ final class RunCoordinator {
                 if playFailures >= 3 {
                     // Not the track's fault (no subscription, no network, …):
                     // don't burn through the whole playlist.
-                    notice = RunNotice(text: "Music could not start: \(error.localizedDescription)", action: .chooseMusic)
+                    notice = RunNotice(text: "Music could not start: \(error.localizedDescription) End the run to pick other music.")
                     direct { $0.pauseByUser() }
                 } else {
                     direct { $0.playbackFailed(trackID: track.id, now: Date()) }
@@ -489,7 +490,7 @@ final class RunCoordinator {
                 direct { $0.pauseByUser() }
             }
         case .exhausted:
-            notice = RunNotice(text: "None of these songs could be played.", action: .chooseMusic)
+            notice = RunNotice(text: "None of these songs could be played. End the run to pick other music.")
             log("no playable track left")
         }
         audibleRate = music.audibleRate
